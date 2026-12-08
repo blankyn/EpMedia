@@ -11,12 +11,20 @@ import VideoHandle.EpVideo;
 import static Jni.MediaTestSupport.rms;
 import static org.junit.Assert.*;
 
-/** OPPO review regressions: preserve timing and channel count, not just file creation. */
+/**
+ * OPPO 真机复现问题的设备回归测试，覆盖初始音频延迟、剪辑延迟与多声道保留。
+ */
 public class AudioMergeRegressionTest {
     private MediaTestSupport media;
+    /**
+     * 释放用例临时媒体，避免后续执行读取到旧结果。
+     */
     @Before public void setUp() throws Exception { media = new MediaTestSupport(); }
     @After public void tearDown() { if (media != null) media.close(); }
 
+    /**
+     * 先核实输入确有延迟，再检查合并结果起始静音区与延迟后的可听内容。
+     */
     @Test public void preservesInitialAudioDelay() throws Exception {
         File delayed = delayedVideo();
         MediaExtractor extractor = new MediaExtractor();
@@ -32,6 +40,9 @@ public class AudioMergeRegressionTest {
         assertTrue("Delayed audio must remain audible", rms(merged, 0.4, 0.6) > 100);
     }
 
+    /**
+     * 检查后续片段和剪辑后片段的延迟，防止修复仅对第一个完整输入生效。
+     */
     @Test public void preservesDelayInLaterAndClippedSegments() throws Exception {
         File delayed = delayedVideo();
         File normal = media.video("normal.mp4", 0.5, 0.5);
@@ -44,6 +55,9 @@ public class AudioMergeRegressionTest {
         assertTrue(rms(clipped, 0.3, 0.45) > 100);
     }
 
+    /**
+     * 两个布局兼容的六声道输入合并后仍应保留六声道。
+     */
     @Test public void retainsMatchingSixChannelInputs() throws Exception {
         File surround = surroundVideo();
         assertEquals(6, VideoUitls.getChannelCount(surround.getPath()));
@@ -51,6 +65,9 @@ public class AudioMergeRegressionTest {
         assertEquals(6, VideoUitls.getChannelCount(output.getPath()));
     }
 
+    /**
+     * 混合静音、六声道和双声道输入，确认输出不降混且各有声区间仍有内容。
+     */
     @Test public void silentAndStereoInputsDoNotDownmixSurround() throws Exception {
         File surround = surroundVideo();
         File stereo = media.file("stereo.mp4");
@@ -67,6 +84,9 @@ public class AudioMergeRegressionTest {
         assertTrue(rms(samples, 1.2, 1.4) > 100);
     }
 
+    /**
+     * 生成音轨延后 0.3 秒开始的视频，作为验证起始静音是否保留的基准。
+     */
     private File delayedVideo() throws Exception {
         File output = media.file("delayed.mp4");
         assertTrue(media.run("ffmpeg", "-y", "-loop", "1", "-framerate", "25", "-i", media.image().getPath(),
@@ -75,6 +95,9 @@ public class AudioMergeRegressionTest {
         return output;
     }
 
+    /**
+     * 生成明确包含六声道 AAC 的短视频，避免把单声道样本误当成多声道测试。
+     */
     private File surroundVideo() throws Exception {
         File output = media.file("surround.mp4");
         assertTrue(media.run("ffmpeg", "-y", "-loop", "1", "-framerate", "25", "-i", media.image().getPath(),
@@ -83,6 +106,9 @@ public class AudioMergeRegressionTest {
         return output;
     }
 
+    /**
+     * 提交指定顺序的视频配置并等待真实合并成功，再返回结果供解码断言。
+     */
     private File merge(String name, EpVideo... videos) throws Exception {
         File output = media.file(name);
         MediaTestSupport.Completion done = new MediaTestSupport.Completion();

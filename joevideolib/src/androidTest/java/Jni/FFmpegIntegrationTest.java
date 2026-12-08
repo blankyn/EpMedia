@@ -18,8 +18,13 @@ import VideoHandle.EpEditor;
 import VideoHandle.EpVideo;
 import static org.junit.Assert.*;
 
-/** Runs the packaged JNI executors and codecs, rather than mocked native calls. */
+/**
+ * 使用实际打包 JNI 库的设备测试，覆盖队列执行、失败后继续和特殊路径的无损拼接。
+ */
 public class FFmpegIntegrationTest {
+    /**
+     * 重复提交短音频转码并插入失败任务，验证真实 JNI 回调归属和回调链式提交。
+     */
     @Test public void queuedTasksFailureAndCallbackChainingRunInPackagedLibrary() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File directory = new File(context.getCacheDir(), "ffmpeg-regression");
@@ -71,6 +76,9 @@ public class FFmpegIntegrationTest {
         directory.delete();
     }
 
+    /**
+     * 以真实带空格、单引号和中文的文件名拼接，验证清单转义能够被原生解析。
+     */
     @Test public void concatAcceptsSpacesApostrophesAndUnicodeInRealFilenames() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File directory = new File(context.getCacheDir(), "concat-regression");
@@ -94,6 +102,9 @@ public class FFmpegIntegrationTest {
         directory.delete();
     }
 
+    /**
+     * 为真实 JNI 任务记录成功数或错误，并在任一终态释放等待者。
+     */
     private static OnEditorListener terminal(CountDownLatch complete, AtomicInteger successes,
                                              List<String> errors) {
         return new OnEditorListener() {
@@ -103,10 +114,16 @@ public class FFmpegIntegrationTest {
         };
     }
 
+    /**
+     * 构造保留参数边界的短 WAV 转码命令，不经过字符串拆分。
+     */
     private static String[] command(File input, File output) {
         return new String[]{"ffmpeg", "-y", "-i", input.getAbsolutePath(), "-c:a", "pcm_s16le", output.getAbsolutePath()};
     }
 
+    /**
+     * 写入 0.5 秒、44.1kHz、单声道 PCM WAV，作为无需外部文件的稳定音频输入。
+     */
     private static void writeWave(File file) throws Exception {
         int samples = 22050;
         ByteBuffer wave = ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN);

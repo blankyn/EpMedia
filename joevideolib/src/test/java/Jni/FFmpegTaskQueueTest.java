@@ -15,8 +15,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import VideoHandle.OnEditorListener;
 import static org.junit.Assert.*;
 
+/**
+ * 任务队列的纯 JVM 回归测试，使用可控执行器验证顺序、回调重入及资源所有权。
+ */
 public class FFmpegTaskQueueTest {
+    /**
+     * 手动推进的执行器任务列表；测试提交后可先断言状态，再决定何时开始准备。
+     */
     private final ArrayDeque<Runnable> work = new ArrayDeque<>();
+    /**
+     * 记录模拟启动器实际收到的命令，用于区分排队与原生启动。
+     */
     private final List<String> started = new ArrayList<>();
     private final FFmpegTaskQueue queue = new FFmpegTaskQueue(new Executor() {
         @Override public void execute(Runnable task) { work.add(task); }
@@ -24,6 +33,9 @@ public class FFmpegTaskQueueTest {
         @Override public int start(String[] commands) { started.add(commands[0]); return 0; }
     });
 
+    /**
+     * 验证每个任务独占命令和时长，提交后的数组修改不影响已排队任务。
+     */
     @Test public void serializesAndPreservesEachTaskState() {
         RecordingListener first = new RecordingListener();
         RecordingListener second = new RecordingListener();
@@ -47,6 +59,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(Arrays.asList("first", "second"), started);
     }
 
+    /**
+     * 验证成功回调中可提交下一任务，且当前回调结束前不会提前启动。
+     */
     @Test public void successCallbackCanSubmitNextTask() {
         final RecordingListener next = new RecordingListener();
         queue.submit(new String[]{"first"}, 1, new RecordingListener() {
@@ -62,6 +77,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(1, next.successes);
     }
 
+    /**
+     * 验证失败回调中新提交的任务仍会收到终态通知。
+     */
     @Test public void failureCallbackCanSubmitNextTask() {
         final RecordingListener next = new RecordingListener();
         queue.submit(new String[]{"first"}, 1, new RecordingListener() {
@@ -74,6 +92,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(1, next.successes);
     }
 
+    /**
+     * 覆盖亚秒及非整秒时长，防止整数截断导致无限或越界进度。
+     */
     @Test public void subsecondAndFractionalDurationsAreFiniteAndBounded() {
         RecordingListener listener = new RecordingListener();
         queue.submit(new String[]{"clip"}, 500000, listener);
@@ -92,6 +113,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(0.95f / 3, listener.progress.get(4), 0.00001f);
     }
 
+    /**
+     * 未知时长不产生无法解释的中间进度，但成功时仍发送 1。
+     */
     @Test public void unknownDurationSuppressesIntermediateProgress() {
         RecordingListener listener = new RecordingListener();
         queue.submit(new String[]{"unknown"}, 0, listener);
@@ -102,6 +126,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(Arrays.asList(1f), listener.progress);
     }
 
+    /**
+     * 模拟原生加载失败和应用回调异常，验证队列仍能处理后续任务。
+     */
     @Test public void startFailureAndListenerExceptionsDoNotBlockQueue() {
         final RecordingListener failed = new RecordingListener();
         FFmpegTaskQueue failing = new FFmpegTaskQueue(new Executor() {
@@ -122,6 +149,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(1, failed.failures);
     }
 
+    /**
+     * 同时提交多个任务，确认任一时刻只会安排一个原生执行。
+     */
     @Test public void concurrentSubmissionsStartOnlyOneNativeTask() throws Exception {
         final CountDownLatch ready = new CountDownLatch(8);
         final CountDownLatch go = new CountDownLatch(1);
@@ -147,6 +177,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(8, started.size());
     }
 
+    /**
+     * 验证准备工厂延迟执行，且探测失败不会阻塞后续准备和启动。
+     */
     @Test public void preparationStaysInSubmissionOrderAndFailuresReleaseQueue() {
         List<String> prepared = new ArrayList<>();
         RecordingListener failed = new RecordingListener();
@@ -168,6 +201,9 @@ public class FFmpegTaskQueueTest {
         queue.complete(0);
     }
 
+    /**
+     * 验证原生启动失败时先清理再回调，重复完成或关闭也不会重复释放。
+     */
     @Test public void commandCleanupPrecedesCallbackAndRunsOnceOnStartFailure() {
         AtomicInteger cleanup = new AtomicInteger();
         RecordingListener listener = new RecordingListener() {
@@ -186,6 +222,9 @@ public class FFmpegTaskQueueTest {
         assertEquals(1, cleanup.get());
     }
 
+    /**
+     * 用门闩暂停后台准备，确认提交已返回且工厂不在调用线程执行。
+     */
     @Test public void preparationUsesWorkerAndDoesNotBlockSubmission() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), finished = new CountDownLatch(1);
@@ -210,6 +249,9 @@ public class FFmpegTaskQueueTest {
         }
     }
 
+    /**
+     * 暂停进度监听器，验证新任务提交不会等待监听器持有队列锁。
+     */
     @Test public void blockedProgressListenerDoesNotBlockNewSubmissions() throws Exception {
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), submitted = new CountDownLatch(1);
         queue.submit(new String[]{"first"}, 1000000, new RecordingListener() {
@@ -237,6 +279,9 @@ public class FFmpegTaskQueueTest {
         }
     }
 
+    /**
+     * 记录终态次数和进度值的轻量监听器，各用例可覆盖回调以模拟重入或异常。
+     */
     private static class RecordingListener implements OnEditorListener {
         final List<Float> progress = new ArrayList<>();
         int successes;

@@ -5,16 +5,12 @@ import java.util.ArrayList;
 
 
 /**
- * Copyright (C), 1999-2023
- * <p>
- * @author qfmeng6@163.com
- * @date 2025/11/22 14:03
- * <p>
- * @description: 视频处理类
- * <p>
- * @version:
- * @revise:
+ * 可链式配置的输入视频描述；编辑入口会复制命令所需配置以隔离后续修改。
  *
+ * <p>Copyright (C), 1999-2023
+ * <p>创建时间：2025/11/22 14:03
+ *
+ * @author qfmeng6@163.com
  */
 public class EpVideo {
 
@@ -35,11 +31,17 @@ public class EpVideo {
 	private Crop mCrop;
 
 
+	/**
+	 * 保存输入路径并初始化叠加列表；构造时不打开或探测媒体。
+	 */
 	public EpVideo(String videoPath) {
 		this.videoPath = videoPath;
 		epPics = new ArrayList<>();
 	}
 
+    /**
+     * 复制构建命令需要的剪辑、滤镜和图片配置，供后台任务独立使用。
+     */
     EpVideo snapshot() {
         EpVideo copy = new EpVideo(videoPath);
         copy.isClip = isClip;
@@ -50,6 +52,9 @@ public class EpVideo {
         return copy;
     }
 
+	/**
+	 * 取得内部滤镜构建器；已有内容时先追加逗号，供下一项链式配置使用。
+	 */
 	private StringBuilder getFilter() {
 		if (filter == null || filter.toString().equals("")) {
 			filter = new StringBuilder();
@@ -60,56 +65,46 @@ public class EpVideo {
 	}
 
 	/**
-	 * 获取滤镜效果
-	 *
-	 * @return
+	 * 返回内部可变滤镜构建器，尚未设置滤镜时可能为 null。
+	 * 编辑入口会复制其内容，已排队任务不会跟随之后的修改。
 	 */
 	public StringBuilder getFilters() {
 		return filter;
 	}
 
 	/**
-	 * 获取视频路径
-	 *
-	 * @return
+	 * 返回输入路径；读取该属性不会访问文件。
 	 */
 	public String getVideoPath() {
 		return videoPath;
 	}
 
 	/**
-	 * 获取剪辑信息
-	 *
-	 * @return
+	 * 返回是否已启用时间剪辑。
 	 */
 	public boolean getVideoClip() {
 		return isClip;
 	}
 
 	/**
-	 * 获取剪辑起始时间
-	 *
-	 * @return
+	 * 返回剪辑开始时间，单位秒。
 	 */
 	public float getClipStart() {
 		return clipStart;
 	}
 
 	/**
-	 * 获取剪辑持续时间
-	 *
-	 * @return
+	 * 返回剪辑持续时间，单位秒；该值不是结束时刻。
 	 */
 	public float getClipDuration() {
 		return clipDuration;
 	}
 
 	/**
-	 * 设置视频剪辑
-	 *
-	 * @param start    起始时间，单位秒
+	 * 启用时间剪辑并保存参数，本方法只修改配置，不读取媒体。
+	 * @param start 起始时间，单位秒
 	 * @param duration 持续时间，单位秒
-	 * @return
+	 * @return 当前视频配置，便于链式调用
 	 */
 	public EpVideo clip(float start, float duration) {
 		isClip = true;
@@ -120,11 +115,8 @@ public class EpVideo {
 
 
 	/**
-	 * 设置旋转和镜像
-	 *
-	 * @param rotation 旋转角度(仅支持90,180,270度旋转)
-	 * @param isFlip   是否镜像
-	 * @return
+	 * 按给定旋转角度和镜像标记拼接 transpose、hflip 或 vflip 滤镜。
+	 * 支持的组合以本方法列举的分支为准，返回当前配置以便继续叠加效果。
 	 */
 	public EpVideo rotation(int rotation, boolean isFlip) {
 		filter = getFilter();
@@ -160,13 +152,8 @@ public class EpVideo {
 	}
 
 	/**
-	 * 设置裁剪
-	 *
-	 * @param width  裁剪宽度
-	 * @param height 裁剪高度
-	 * @param x      起始位置X
-	 * @param y      起始位置Y
-	 * @return
+	 * 保存裁剪区域并拼接 crop 滤镜；尺寸和起点使用原视频像素坐标。
+	 * 不在此检查区域是否超出输入范围，媒体有效性由后台执行阶段处理。
 	 */
 	public EpVideo crop(float width, float height, float x, float y) {
 		filter = getFilter();
@@ -176,23 +163,16 @@ public class EpVideo {
 	}
 
 	/**
-	 * 获取裁剪信息
-	 * @return
+	 * 返回最近一次设置的裁剪参数，未调用 crop 时为 null。
 	 */
 	public Crop getCrop(){
 		return mCrop;
 	}
 
 	/**
-	 * 为视频添加文字
-	 *
-	 * @param size  文字大小
-	 * @param color 文字颜色(white,black,blue,red...)
-	 * @param x     文字的x坐标
-	 * @param y     文字的y坐标
-	 * @param ttf   文字字体的路径
-	 * @param text  添加的文字
-	 * @deprecated 废弃，采用EpText参数
+	 * 保留旧版文字滤镜拼接接口；实际 drawtext 能力取决于原生库配置。
+	 * 字体路径和文字按滤镜语法原样拼接，调用方需自行处理特殊字符。
+	 * @deprecated 保留兼容接口，文字能力受当前原生库配置限制
 	 */
 	@Deprecated
 	public EpVideo addText(int x, int y, float size, String color, String ttf, String text) {
@@ -202,10 +182,7 @@ public class EpVideo {
 	}
 
 	/**
-	 * 为视频添加文字(新增可以控制显示周期)
-	 * v1.0.0版本里暂停使用此方法
-	 *
-	 * @param epText  添加文字类
+	 * 将已构造的文字表达式追加到滤镜链；该重载未向外部调用方开放。
 	 */
 	private EpVideo addText(EpText epText) {
 		filter = getFilter();
@@ -214,14 +191,8 @@ public class EpVideo {
 	}
 
 	/**
-	 * 为视频添加时间
-	 *
-	 * @param size  文字大小
-	 * @param color 文字颜色(white,black,blue,red...)
-	 * @param x     文字的x坐标
-	 * @param y     文字的y坐标
-	 * @param ttf   文字字体的路径
-	 * @param type  时间类型(1==>hh:mm:ss,2==>yyyy-MM-dd hh:mm:ss,3==>yyyy年MM月dd日 hh时mm分ss秒)
+	 * 使用配置时的系统时间生成视频时间文字；类型 1 为时分秒，2 为日期时间，3 为中文日期时间。
+	 * 此处只组装 drawtext 表达式，原生库需具备对应文字滤镜和字体支持。
 	 */
 	public EpVideo addTime(int x, int y, float size, String color, String ttf,int type){
 		long time=System.currentTimeMillis()/1000;
@@ -244,10 +215,7 @@ public class EpVideo {
 	}
 
 	/**
-	 * 添加自定义滤镜效果
-	 *
-	 * @param ofi 命令符
-	 * @return
+	 * 原样追加调用方提供的 FFmpeg 滤镜表达式，可继续链式添加其他效果。
 	 */
 	public EpVideo addFilter(String ofi) {
 		filter = getFilter();
@@ -256,10 +224,7 @@ public class EpVideo {
 	}
 
 	/**
-	 * 为视频添加图片
-	 *
-	 * @param epDraw 添加的图片类
-	 * @return
+	 * 将图片叠加配置加入内部列表；提交编辑任务时才复制其配置。
 	 */
 	public EpVideo addDraw(EpDraw epDraw) {
 		epPics.add(epDraw);
@@ -267,16 +232,14 @@ public class EpVideo {
 	}
 
 	/**
-	 * 获取添加的图片类
-	 *
-	 * @return
+	 * 返回内部可变叠加列表，调用方可以继续编辑；已提交任务使用列表快照。
 	 */
 	public ArrayList<EpDraw> getEpDraws() {
 		return epPics;
 	}
 
 	/**
-	 * 裁剪信息类
+	 * 最近一次 crop 配置的像素区域描述，不直接执行裁剪。
 	 */
 	public class Crop {
 		float width;
@@ -284,6 +247,9 @@ public class EpVideo {
 		float x;
 		float y;
 
+		/**
+		 * 保存区域宽高和起点，所有值均使用原视频像素坐标。
+		 */
 		public Crop(float width, float height, float x, float y) {
 			this.width = width;
 			this.height = height;
@@ -291,18 +257,30 @@ public class EpVideo {
 			this.y = y;
 		}
 
+		/**
+		 * 返回裁剪区域宽度，单位像素。
+		 */
 		public float getWidth() {
 			return width;
 		}
 
+		/**
+		 * 返回裁剪区域高度，单位像素。
+		 */
 		public float getHeight() {
 			return height;
 		}
 
+		/**
+		 * 返回裁剪区域起点横坐标，单位像素。
+		 */
 		public float getX() {
 			return x;
 		}
 
+		/**
+		 * 返回裁剪区域起点纵坐标，单位像素。
+		 */
 		public float getY() {
 			return y;
 		}

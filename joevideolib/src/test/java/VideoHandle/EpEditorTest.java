@@ -22,9 +22,15 @@ import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+/**
+ * 编辑命令准备的 JVM 测试，用替身隔离 JNI，覆盖快照、失败反馈和合并清单生命周期。
+ */
 public class EpEditorTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    /**
+     * 确认剪辑参数表示持续时间，并以源媒体剩余长度限制预计输出时长。
+     */
     @Test public void clipDurationUsesLengthAndRemainingSourceTime() {
         assertEquals(2000000, EpEditor.getOutputDuration(new EpVideo("in").clip(5, 2), 10000000));
         assertEquals(500000, EpEditor.getOutputDuration(new EpVideo("in").clip(9.5f, 2), 10000000));
@@ -32,6 +38,9 @@ public class EpEditorTest {
         assertEquals(0, EpEditor.getOutputDuration(new EpVideo("in").clip(5, 2), 0));
     }
 
+    /**
+     * 确认单视频命令准备向执行层传递正确的剪辑微秒时长。
+     */
     @Test public void execUsesCorrectClippedProgressDuration() {
         try (MockedStatic<VideoUitls> metadata = mockStatic(VideoUitls.class);
              MockedStatic<FFmpegCmd> runner = mockRunner()) {
@@ -41,6 +50,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 复用输入配置合并两次，检查滤镜未被追加多余分隔符，进度时长使用剪辑结果。
+     */
     @Test public void repeatedMergeDoesNotMutateFiltersAndUsesClippedDurations() {
         EpVideo first = new EpVideo("first").addFilter("hflip").clip(5, 2);
         EpVideo second = new EpVideo("second").addFilter("vflip").clip(9.5f, 2);
@@ -74,6 +86,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 音乐输入探测失败时只报告一次失败，释放提取器且不启动原生执行。
+     */
     @Test public void invalidMusicInputReleasesProbeAndReportsFailureOnce() {
         OnEditorListener listener = listener();
         try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
@@ -88,6 +103,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 合并输入探测异常时释放资源、回调失败，并停止命令启动。
+     */
     @Test public void invalidMergeInputReleasesProbeAndReportsFailureOnce() {
         OnEditorListener listener = listener();
         try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
@@ -103,6 +121,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 混合输入的静音片段无法定时时，应失败而不是创建无限静音滤镜。
+     */
     @Test public void mixedMergeRejectsUnknownSilenceDurationWithoutStartingUnboundedTask() {
         OnEditorListener listener = listener();
         MediaFormat audio = mock(MediaFormat.class);
@@ -127,6 +148,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 检查多个任务拥有不同清单，且成功和失败回调均在清单清理之后发生。
+     */
     @Test public void concatRequestsHaveIndependentFilesAndCleanupOnBothOutcomes() throws Exception {
         Context context = mock(Context.class);
         when(context.getApplicationContext()).thenReturn(context);
@@ -162,6 +186,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 清单内容非法时检查失败反馈、文件清理和原生启动被跳过。
+     */
     @Test public void concatWriteFailureReportsFailureAndDoesNotStartNativeTask() throws Exception {
         Context context = mock(Context.class);
         when(context.getApplicationContext()).thenReturn(context);
@@ -176,6 +203,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 逐一调用所有编辑入口，确认只提交工厂，不在当前线程打开媒体或获取缓存目录。
+     */
     @Test public void everyEditorEntryPointDefersMediaAndFilePreparation() {
         List<FFmpegCommand.Factory> queued = new ArrayList<>();
         Context context = mock(Context.class);
@@ -203,6 +233,9 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 提交后修改视频、图片和输出对象，验证后台准备仍使用提交时的配置。
+     */
     @Test public void queuedInputsAreSnapshotsOfMutableVideoAndOutputOptions() throws Exception {
         List<FFmpegCommand.Factory> queued = new ArrayList<>();
         try (MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class);
@@ -232,6 +265,10 @@ public class EpEditorTest {
         }
     }
 
+    /**
+     * 在测试线程执行准备工厂，保留真实命令构建，但将原生启动替换为可验证调用。
+     * 此替身用于准备逻辑测试；真实后台调度和线程归属由队列及设备测试独立覆盖。
+     */
     private static MockedStatic<FFmpegCmd> mockRunner() {
         MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class);
         runner.when(() -> FFmpegCmd.exec(any(FFmpegCommand.Factory.class), any(OnEditorListener.class)))
@@ -254,5 +291,8 @@ public class EpEditorTest {
         return runner;
     }
 
+    /**
+     * 为每次提交创建独立监听器替身，便于检查终态次数和是否出现额外回调。
+     */
     private static OnEditorListener listener() { return mock(OnEditorListener.class); }
 }

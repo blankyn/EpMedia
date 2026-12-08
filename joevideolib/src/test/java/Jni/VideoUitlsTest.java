@@ -8,7 +8,13 @@ import java.io.IOException;
 import static org.junit.Assert.*;
 import static org.mockito.Mockito.*;
 
+/**
+ * 媒体信息同步查询的资源释放测试，以替身提取器覆盖成功、提前返回和异常分支。
+ */
 public class VideoUitlsTest {
+    /**
+     * 没有音轨时返回 0，仍必须释放查询所用的提取器。
+     */
     @Test public void silentVideoReleasesChannelProbe() {
         try (MockedConstruction<MediaExtractor> construction = mockConstruction(MediaExtractor.class)) {
             assertEquals(0, VideoUitls.getChannelCount("silent.mp4"));
@@ -16,6 +22,9 @@ public class VideoUitlsTest {
         }
     }
 
+    /**
+     * 没有可用轨道时返回 0，不得绕过资源释放。
+     */
     @Test public void noTracksReleasesDurationProbe() {
         try (MockedConstruction<MediaExtractor> construction = mockConstruction(MediaExtractor.class)) {
             assertEquals(0, VideoUitls.getDuration("empty.mp4"));
@@ -23,6 +32,9 @@ public class VideoUitlsTest {
         }
     }
 
+    /**
+     * 模拟设置数据源失败，检查时长和通道数查询均完成释放。
+     */
     @Test public void sourceExceptionsReleaseBothProbes() {
         try (MockedConstruction<MediaExtractor> construction = mockConstruction(MediaExtractor.class,
                 (extractor, context) -> doThrow(new IOException("bad input"))
@@ -33,6 +45,9 @@ public class VideoUitlsTest {
         }
     }
 
+    /**
+     * 模拟读取轨道信息时的运行时异常，检查两个查询方法的 finally 路径。
+     */
     @Test public void metadataExceptionsReleaseBothProbes() {
         try (MockedConstruction<MediaExtractor> construction = mockConstruction(MediaExtractor.class,
                 (extractor, context) -> when(extractor.getTrackCount()).thenThrow(new IllegalStateException()))) {
@@ -42,6 +57,9 @@ public class VideoUitlsTest {
         }
     }
 
+    /**
+     * 核对纯音频时长回退、正确通道数以及成功路径的资源释放。
+     */
     @Test public void validAudioMetadataAndFallbackReleaseProbes() {
         MediaFormat audio = mock(MediaFormat.class);
         when(audio.getString(MediaFormat.KEY_MIME)).thenReturn("audio/aac");

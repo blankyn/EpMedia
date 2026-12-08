@@ -17,7 +17,13 @@ import VideoHandle.EpEditor;
 import VideoHandle.EpVideo;
 import static org.junit.Assert.*;
 
+/**
+ * 设备上的后台准备回归测试，以可控慢网络和 StrictMode 检查 UI 提交路径。
+ */
 public class PreparationThreadRegressionTest {
+    /**
+     * 暂缓本地服务器响应，确认主线程提交先返回，后台仍实际完成探测和编码。
+     */
     @Test public void slowNetworkMetadataDoesNotBlockMainThread() throws Exception {
         try (MediaTestSupport media = new MediaTestSupport();
              SlowMediaServer server = new SlowMediaServer(media.wave("input.wav", 0.5, 440))) {
@@ -36,6 +42,9 @@ public class PreparationThreadRegressionTest {
         }
     }
 
+    /**
+     * 在主线程启用磁盘违规监听，确认清单准备和媒体探测没有落到 UI 线程。
+     */
     @Test @SdkSuppress(minSdkVersion = 28)
     public void concatPreparationDoesNotReadOrWriteFilesOnMainThread() throws Exception {
         try (MediaTestSupport media = new MediaTestSupport()) {
@@ -60,14 +69,34 @@ public class PreparationThreadRegressionTest {
         }
     }
 
-    /** Local fixture server: no host port mapping, external network, or fixed port required. */
+    /**
+     * 仅供本用例使用的回环 HTTP 服务，随机分配端口，无需外部网络或 ADB 端口映射。
+     */
     private static final class SlowMediaServer implements AutoCloseable {
+        /**
+         * 首个请求到达的信号，确保测试实际触发了后台网络探测。
+         */
         final CountDownLatch request = new CountDownLatch(1);
+        /**
+         * 响应放行门闩，由测试在确认 UI 已返回后释放。
+         */
         final CountDownLatch respond = new CountDownLatch(1);
+        /**
+         * 仅绑定 127.0.0.1 的临时监听套接字。
+         */
         private final ServerSocket server;
+        /**
+         * 串行处理测试请求的守护线程，在 close 时停止监听并有界等待退出。
+         */
         private final Thread worker;
+        /**
+         * 预先读入的 WAV 内容，网络处理期间不再访问磁盘。
+         */
         private final byte[] data;
 
+        /**
+         * 读取测试 WAV，绑定随机回环端口并启动响应线程。
+         */
         SlowMediaServer(File wave) throws Exception {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (FileInputStream stream = new FileInputStream(wave)) {
@@ -86,8 +115,15 @@ public class PreparationThreadRegressionTest {
             worker.start();
         }
 
+        /**
+         * 返回本次测试专用的动态端口 URL。
+         */
         String url() { return "http://127.0.0.1:" + server.getLocalPort() + "/input.wav"; }
 
+        /**
+         * 解析测试客户端的 HEAD/GET 与字节范围请求，延迟响应以暴露主线程同步探测。
+         * 仅实现本测试需要的 HTTP 子集，读取和等待均有超时限制。
+         */
         private void serve(Socket socket) throws Exception {
             socket.setSoTimeout(3000);
             BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
@@ -105,7 +141,7 @@ public class PreparationThreadRegressionTest {
                 }
             }
             request.countDown();
-            // A buggy synchronous caller is delayed, rather than deadlocking the test.
+            // 最多等待两秒后自动放行：旧版同步调用会暴露延迟，但不会让用例死锁。
             respond.await(2, TimeUnit.SECONDS);
             respond.countDown();
             if (from >= data.length || to < from) return;
@@ -119,6 +155,9 @@ public class PreparationThreadRegressionTest {
             output.flush();
         }
 
+        /**
+         * 先放行等待者，再关闭监听并等待线程退出，避免失败用例遗留后台服务。
+         */
         @Override public void close() throws Exception {
             respond.countDown();
             server.close();

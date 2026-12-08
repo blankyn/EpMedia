@@ -12,12 +12,20 @@ import static Jni.MediaTestSupport.rms;
 import static Jni.MediaTestSupport.trackDurations;
 import static org.junit.Assert.*;
 
-/** Regressions reproduced during the second review, using real audio samples. */
+/**
+ * 第二轮评审问题的设备回归测试，检查输出轨道和实际 PCM 内容，不仅检查文件是否生成。
+ */
 public class MediaRegressionTest {
     private MediaTestSupport media;
+    /**
+     * 清理当前用例生成的媒体文件与目录。
+     */
     @Before public void setUp() throws Exception { media = new MediaTestSupport(); }
     @After public void tearDown() { if (media != null) media.close(); }
 
+    /**
+     * 交替使用 -n 和 -y，确认成功或失败任务都不会将覆盖选项污染到下一项。
+     */
     @Test public void overwriteFlagsResetAfterSuccessAndFailure() throws Exception {
         File input = media.wave("input.wav", 0.5, 440);
         File output = media.file("output.wav");
@@ -30,6 +38,9 @@ public class MediaRegressionTest {
         }
     }
 
+    /**
+     * 先执行静音编码再复制音频流，确认 -vol 不会遗留并改变后续任务。
+     */
     @Test public void audioVolumeOptionDoesNotLeakIntoFollowingStreamCopy() throws Exception {
         File input = media.wave("input.wav", 0.5, 440);
         assertTrue(media.run("ffmpeg", "-y", "-i", input.getPath(), "-vol", "0", "-c:a", "pcm_s16le",
@@ -39,6 +50,9 @@ public class MediaRegressionTest {
         assertTrue("Following task must retain its original volume", rms(media.decodeAudio(copied), 0.1, 0.4) > 100);
     }
 
+    /**
+     * 检查任务完成时报告已刷新，后续任务不再写入旧报告，并恢复测试前的环境变量。
+     */
     @Test public void reportFileIsFinishedBeforeTheNextTask() throws Exception {
         File input = media.wave("input.wav", 0.5, 440);
         File report = media.file("report.log");
@@ -57,6 +71,9 @@ public class MediaRegressionTest {
         }
     }
 
+    /**
+     * 通过采样区间检查短音轨结束后的静音，以及下一视频片段的声音位置。
+     */
     @Test public void shortAudioIsPaddedBeforeNextVideoSegment() throws Exception {
         File first = media.video("long.mp4", 1.5, 0.5);
         File second = media.video("second.mp4", 0.5, 0.5);
@@ -67,6 +84,9 @@ public class MediaRegressionTest {
         assertTrue("Next segment must retain its audio at its own position", rms(samples, 1.7, 1.9) > 100);
     }
 
+    /**
+     * 剪辑后按新的视频长度补齐音轨，避免仍按原视频长度填充静音。
+     */
     @Test public void clippedSegmentUsesClippedDurationForPadding() throws Exception {
         File first = media.video("long.mp4", 1.5, 0.5);
         File second = media.video("second.mp4", 0.5, 0.5);
@@ -78,6 +98,9 @@ public class MediaRegressionTest {
         assertTrue(rms(samples, 1.2, 1.4) > 100);
     }
 
+    /**
+     * 交换有声和静音片段顺序，检查有声内容保留且静音区没有串音。
+     */
     @Test public void silentSegmentsRetainVoicedSegmentsInEitherOrder() throws Exception {
         File voiced = media.video("voiced.mp4", 0.5, 0.5);
         File silent = media.video("silent.mp4", 0.5, -1);
@@ -93,6 +116,9 @@ public class MediaRegressionTest {
         assertTrue(rms(samples, 0.7, 0.9) > 100);
     }
 
+    /**
+     * 全静音输入应输出有效视频，但不额外创建音轨。
+     */
     @Test public void allSilentInputsRemainVideoOnly() throws Exception {
         File silent = media.video("silent.mp4", 0.5, -1);
         File merged = merge("silent-only.mp4", new EpVideo(silent.getPath()), new EpVideo(silent.getPath()));
@@ -101,6 +127,9 @@ public class MediaRegressionTest {
         assertEquals(-1, durations[1]);
     }
 
+    /**
+     * 解码背景音乐结果，核对零音量与四分之一音量确实改变了样本能量。
+     */
     @Test public void musicOnSilentVideoHonorsZeroAndQuarterVolume() throws Exception {
         File silent = media.video("silent.mp4", 0.5, -1);
         File audio = media.wave("music.wav", 0.5, 440);
@@ -112,10 +141,16 @@ public class MediaRegressionTest {
         assertEquals("Requested volume must change actual decoded samples", 0.25, quarter / full, 0.05);
     }
 
+    /**
+     * 以指定覆盖策略执行 PCM 编码，返回真实原生任务的成功状态。
+     */
     private boolean convert(String overwrite, File input, File output) throws Exception {
         return media.run("ffmpeg", overwrite, "-i", input.getPath(), "-c:a", "pcm_s16le", output.getPath());
     }
 
+    /**
+     * 提交合并并等待成功终态，返回供轨道或样本断言使用的输出文件。
+     */
     private File merge(String name, EpVideo... videos) throws Exception {
         File output = media.file(name);
         MediaTestSupport.Completion completion = new MediaTestSupport.Completion();
@@ -124,6 +159,9 @@ public class MediaRegressionTest {
         return output;
     }
 
+    /**
+     * 为静音视频添加指定音量的音乐，等待编码完成后返回输出路径。
+     */
     private File music(File video, File audio, String name, float volume) throws Exception {
         File output = media.file(name);
         MediaTestSupport.Completion completion = new MediaTestSupport.Completion();
@@ -132,6 +170,9 @@ public class MediaRegressionTest {
         return output;
     }
 
+    /**
+     * 检查输出存在音轨，且音视频结束时长误差不超过 100ms，以容纳编码帧粒度。
+     */
     private static void assertAligned(File output) throws Exception {
         long[] durations = trackDurations(output);
         assertTrue("Missing audio track", durations[1] > 0);
