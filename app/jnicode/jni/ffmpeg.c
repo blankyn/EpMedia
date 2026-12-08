@@ -147,6 +147,7 @@ static int nb_frames_drop = 0;
 static int64_t decode_error_stat[2];
 
 static int want_sdp = 1;
+static int64_t report_last_time = -1;
 
 static BenchmarkTimeStamps current_time;
 AVIOContext *progress_avio = NULL;
@@ -620,8 +621,15 @@ static void ffmpeg_cleanup(int ret)
             av_log(NULL, AV_LOG_ERROR,
                    "Error closing vstats file, loss of information possible: %s\n",
                    av_err2str(AVERROR(errno)));
+        vstats_file = NULL;
     }
     av_freep(&vstats_filename);
+    av_freep(&sdp_filename);
+    if (progress_avio)
+        avio_closep(&progress_avio);
+    av_buffer_unref(&hw_device_ctx);
+    hw_device_free_all();
+    filter_hw_device = NULL;
 
     av_freep(&input_streams);
     av_freep(&input_files);
@@ -645,6 +653,7 @@ static void ffmpeg_cleanup(int ret)
     nb_output_streams = 0;
     nb_input_files = 0;
     nb_input_streams = 0;
+    reset_cmdutils();
 }
 
 void remove_avoptions(AVDictionary **a, AVDictionary *b)
@@ -1666,7 +1675,6 @@ static void print_report(int is_last_report, int64_t timer_start, int64_t cur_ti
     double bitrate;
     double speed;
     int64_t pts = INT64_MIN + 1;
-    static int64_t last_time = -1;
     static int qp_histogram[52];
     int hours, mins, secs, us;
     float mss;
@@ -1678,13 +1686,13 @@ static void print_report(int is_last_report, int64_t timer_start, int64_t cur_ti
         return;
 
     if (!is_last_report) {
-        if (last_time == -1) {
-            last_time = cur_time;
+        if (report_last_time == -1) {
+            report_last_time = cur_time;
             return;
         }
-        if ((cur_time - last_time) < 500000)
+        if ((cur_time - report_last_time) < 500000)
             return;
-        last_time = cur_time;
+        report_last_time = cur_time;
     }
 
     t = (cur_time-timer_start) / 1000000.0;
@@ -4871,6 +4879,16 @@ static void log_callback_null(void *ptr, int level, const char *fmt, va_list vl)
 
 int ffmpeg_exec(int argc, char **argv)
 {
+    ffmpeg_reset_options();
+    reset_cmdutils();
+    run_as_daemon = nb_frames_dup = nb_frames_drop = 0;
+    dup_warning = 1000;
+    memset(decode_error_stat, 0, sizeof(decode_error_stat));
+    want_sdp = 1;
+    report_last_time = -1;
+    received_sigterm = received_nb_signals = 0;
+    atomic_store(&transcode_init_done, 0);
+    ffmpeg_exited = main_return_code = 0;
     av_log_set_callback(log_callback_null);
     int i, ret;
     BenchmarkTimeStamps ti;
@@ -4938,7 +4956,6 @@ int ffmpeg_exec(int argc, char **argv)
     if ((decode_error_stat[0] + decode_error_stat[1]) * max_error_rate < decode_error_stat[1])
         exit_program(69);
 
-    ffmpeg_cleanup(0);
     exit_program(received_nb_signals ? 255 : main_return_code);
     return main_return_code;
 }

@@ -155,16 +155,14 @@ public class EpEditor {
 	 * @param outputOption 输出选项配置
 	 */
 	public static void merge(List<EpVideo> epVideos, OutputOption outputOption, OnEditorListener onEditorListener) {
-		//检测是否有无音轨视频
-		boolean isNoAudioTrack = false;
-		for (EpVideo epVideo : epVideos) {
+		boolean[] hasAudio = new boolean[epVideos.size()];
+		boolean includeAudio = false;
+		for (int i = 0; i < epVideos.size(); i++) {
 			MediaExtractor mediaExtractor = new MediaExtractor();
 			try {
-				mediaExtractor.setDataSource(epVideo.getVideoPath());
-				if (TrackUtils.selectAudioTrack(mediaExtractor) == -1) {
-					isNoAudioTrack = true;
-					break;
-				}
+				mediaExtractor.setDataSource(epVideos.get(i).getVideoPath());
+				hasAudio[i] = TrackUtils.selectAudioTrack(mediaExtractor) != -1;
+				includeAudio |= hasAudio[i];
 			} catch (IOException | RuntimeException e) {
 				Log.e("EpEditor", "Unable to inspect merge input", e);
 				onEditorListener.onFailure();
@@ -173,6 +171,23 @@ public class EpEditor {
 				mediaExtractor.release();
 			}
 		}
+		long[] segmentDurations = new long[epVideos.size()];
+		long duration = 0;
+		boolean durationKnown = true;
+		for (int i = 0; i < epVideos.size(); i++) {
+			EpVideo video = epVideos.get(i);
+			segmentDurations[i] = getOutputDuration(video, VideoUitls.getDuration(video.getVideoPath()));
+			if (segmentDurations[i] <= 0) {
+				durationKnown = false;
+				// An unbounded silence source would prevent concat from advancing.
+				if (includeAudio && !hasAudio[i]) {
+					onEditorListener.onFailure();
+					return;
+				}
+			}
+			duration += segmentDurations[i];
+		}
+		if (!durationKnown) duration = 0;
 		//设置默认宽高
 		outputOption.width = outputOption.width == 0 ? DEFAULT_WIDTH : outputOption.width;
 		outputOption.height = outputOption.height == 0 ? DEFAULT_HEIGHT : outputOption.height;
@@ -203,7 +218,7 @@ public class EpEditor {
 			for (int i = 0; i < epVideos.size(); i++) {
 				StringBuilder filter = epVideos.get(i).getFilters() == null ? new StringBuilder("") : new StringBuilder(epVideos.get(i).getFilters()).append(",");
 				filter_complex.append("[").append(i).append(":v]").append(filter).append("scale=").append(outputOption.width).append(":").append(outputOption.height)
-						.append(",setdar=").append(outputOption.getSar()).append("[outv").append(i).append("];");
+						.append(",setdar=").append(outputOption.getSar()).append(",setpts=PTS-STARTPTS[outv").append(i).append("];");
 			}
 			//添加标记和处理宽高
 			int drawNum = epVideos.size();//图标计数器
@@ -227,38 +242,33 @@ public class EpEditor {
 					filter_complex.append("[outv").append(i).append("];");
 				}
 			}
-			//开始合成视频
+			// Keep audio paired with its video segment, including intentional silence.
+			if (includeAudio) {
+				for (int i = 0; i < epVideos.size(); i++) {
+					if (hasAudio[i]) {
+						filter_complex.append("[").append(i).append(":a]aresample=44100,")
+								.append("aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS");
+						if (segmentDurations[i] > 0) {
+							filter_complex.append(",apad,atrim=duration=").append(segmentDurations[i] / 1000000.0);
+						}
+					} else {
+						filter_complex.append("anullsrc=r=44100:cl=stereo,atrim=duration=")
+								.append(segmentDurations[i] / 1000000.0).append(",asetpts=PTS-STARTPTS");
+					}
+					filter_complex.append("[outa").append(i).append("];");
+				}
+			}
 			for (int i = 0; i < epVideos.size(); i++) {
 				filter_complex.append("[outv").append(i).append("]");
+				if (includeAudio) filter_complex.append("[outa").append(i).append("]");
 			}
-			filter_complex.append("concat=n=").append(epVideos.size()).append(":v=1:a=0[outv]");
-			//是否添加音轨
-			if (!isNoAudioTrack) {
-				filter_complex.append(";");
-				for (int i = 0; i < epVideos.size(); i++) {
-					filter_complex.append("[").append(i).append(":a]");
-				}
-				filter_complex.append("concat=n=").append(epVideos.size()).append(":v=0:a=1[outa]");
-			}
-			if (!filter_complex.toString().equals("")) {
-				cmd.append(filter_complex.toString());
-			}
+			filter_complex.append("concat=n=").append(epVideos.size()).append(":v=1:a=")
+					.append(includeAudio ? "1[outv][outa]" : "0[outv]");
+			cmd.append(filter_complex.toString());
 			cmd.append("-map").append("[outv]");
-			if (!isNoAudioTrack) {
-				cmd.append("-map").append("[outa]");
-			}
+			if (includeAudio) cmd.append("-map").append("[outa]");
 			cmd.append(outputOption.getOutputInfo().split(" "));
 			cmd.append("-preset").append("superfast").append(outputOption.outPath);
-			long duration = 0;
-			for (EpVideo ep : epVideos) {
-				long d = VideoUitls.getDuration(ep.getVideoPath());
-				d = getOutputDuration(ep, d);
-				if (d != 0) {
-					duration += d;
-				} else {
-					break;
-				}
-			}
 			//执行命令
 			execCmd(cmd, duration, onEditorListener);
 		} else {
@@ -351,7 +361,9 @@ public class EpEditor {
 			if (at == -1) {
 				int vt = TrackUtils.selectVideoTrack(mediaExtractor);
 				float duration = (float) mediaExtractor.getTrackFormat(vt).getLong(MediaFormat.KEY_DURATION) / 1000 / 1000;
-				cmd.append("-ss").append("0").append("-t").append(duration).append("-i").append(audioin).append("-acodec").append("copy").append("-vcodec").append("copy");
+				cmd.append("-ss").append("0").append("-t").append(duration).append("-i").append(audioin)
+						.append("-map").append("0:v:0").append("-map").append("1:a:0")
+						.append("-filter:a").append("volume=" + audioVolume).append("-vcodec").append("copy");
 			} else {
 				cmd.append("-i").append(audioin).append("-filter_complex")
 						.append("[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + videoVolume + "[a0];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + audioVolume + "[a1];[a0][a1]amix=inputs=2:duration=first[aout]")

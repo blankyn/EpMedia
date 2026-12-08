@@ -77,6 +77,21 @@ static FILE *report_file;
 static int report_file_level = AV_LOG_DEBUG;
 int hide_banner = 0;
 
+void reset_cmdutils(void)
+{
+    /* A report callback must never outlive the FILE it writes to. */
+    av_log_set_callback(av_log_default_callback);
+    if (report_file) {
+        fclose(report_file);
+        report_file = NULL;
+    }
+    report_file_level = AV_LOG_DEBUG;
+    hide_banner = 0;
+    av_log_set_level(AV_LOG_INFO);
+    av_force_cpu_flags(-1);
+    av_max_alloc(INT_MAX);
+}
+
 enum show_muxdemuxers {
     SHOW_DEFAULT,
     SHOW_DEMUXERS,

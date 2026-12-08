@@ -122,6 +122,36 @@ static int ignore_unknown_streams = 0;
 static int copy_unknown_streams = 0;
 static int find_stream_info = 1;
 
+/* The CLI is embedded in a long-lived process, so C initializers are not
+ * sufficient: every serialized invocation must start with CLI defaults. */
+void ffmpeg_reset_options(void)
+{
+    audio_drift_threshold = 0.1;
+    dts_delta_threshold = 10;
+    dts_error_threshold = 3600 * 30;
+    audio_volume = 256;
+    audio_sync_method = 0;
+    video_sync_method = VSYNC_AUTO;
+    frame_drop_threshold = 0;
+    do_deinterlace = 0;
+    do_benchmark = do_benchmark_all = 0;
+    do_hex_dump = do_pkt_dump = 0;
+    copy_ts = start_at_zero = debug_ts = 0;
+    copy_tb = -1;
+    exit_on_error = abort_on_flags = 0;
+    print_stats = -1;
+    qp_hist = 0;
+    stdin_interaction = 1;
+    frame_bits_per_raw_sample = 0;
+    max_error_rate = 2.0 / 3;
+    filter_nbthreads = filter_complex_nbthreads = 0;
+    vstats_version = 2;
+    intra_only = file_overwrite = no_file_overwrite = do_psnr = 0;
+    input_sync = input_stream_potentially_available = 0;
+    ignore_unknown_streams = copy_unknown_streams = 0;
+    find_stream_info = 1;
+}
+
 static void uninit_options(OptionsContext *o)
 {
     const OptionDef *po = options;

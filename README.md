@@ -165,6 +165,10 @@ EpEditor.execCmd("", 0, new OnEditorListener() {
 
 编辑任务按提交顺序串行执行。每个任务独立保存监听器和时长；可以在成功或失败回调中继续提交任务。回调仍在工作线程执行，更新 Android UI 时需要切换到主线程。底层兼容入口 `FFmpegCmd.exec(int, String[])` 返回 `0` 表示已接受排队；需要执行结果时请使用带监听器的重载。
 
+合并时以每个视频片段的时长对齐音轨，补齐短音轨、截断超长音轨；混合有声和静音视频时，静音片段会补充等长静音。全静音输入仍输出无音轨视频。如果无法读取混合输入中静音片段的时长，会通过 `onFailure` 返回，避免生成无限静音任务。
+
+设备回归测试使用本地生成的短视频和音频，检查任务间选项隔离、合并后的音视频时长与声音位置，以及背景音乐的实际音量，无需下载媒体文件。
+
 ```sh
 # JVM 回归测试与 AAR 构建
 sh gradlew :joevideolib:testDebugUnitTest :joevideolib:assembleDebug :joevideolib:assembleRelease

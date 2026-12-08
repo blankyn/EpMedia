@@ -101,6 +101,29 @@ public class EpEditorTest {
         }
     }
 
+    @Test public void mixedMergeRejectsUnknownSilenceDurationWithoutStartingUnboundedTask() {
+        OnEditorListener listener = listener();
+        MediaFormat audio = mock(MediaFormat.class);
+        when(audio.getString(MediaFormat.KEY_MIME)).thenReturn("audio/aac");
+        try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
+                     (extractor, context) -> {
+                         when(extractor.getTrackCount()).thenReturn(context.getCount() == 1 ? 1 : 0);
+                         when(extractor.getTrackFormat(0)).thenReturn(audio);
+                     });
+             MockedStatic<VideoUitls> metadata = mockStatic(VideoUitls.class);
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            metadata.when(() -> VideoUitls.getDuration("voiced")).thenReturn(1000000L);
+            metadata.when(() -> VideoUitls.getDuration("unknown")).thenReturn(0L);
+            EpEditor.merge(Arrays.asList(new EpVideo("voiced"), new EpVideo("unknown")),
+                    new EpEditor.OutputOption("out"), listener);
+            verify(listener).onFailure();
+            verifyNoMoreInteractions(listener);
+            assertEquals(2, probes.constructed().size());
+            for (MediaExtractor probe : probes.constructed()) verify(probe).release();
+            runner.verifyNoInteractions();
+        }
+    }
+
     @Test public void concatRequestsHaveIndependentFilesAndCleanupOnBothOutcomes() throws Exception {
         Context context = mock(Context.class);
         when(context.getCacheDir()).thenReturn(temporary.getRoot());

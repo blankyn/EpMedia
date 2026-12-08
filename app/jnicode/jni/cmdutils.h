@@ -76,6 +76,7 @@ void init_opts(void);
  * free the *_opts contexts and their contents.
  */
 void uninit_opts(void);
+void reset_cmdutils(void);
 
 /**
  * Trivial log callback.
