@@ -22,22 +22,31 @@ import androidx.annotation.VisibleForTesting;
  */
 @Keep
 public class FFmpegCmd {
-	/**
-	 * 加载所有相关链接库
-	 */
-	static {
-		System.loadLibrary("avutil");
-		System.loadLibrary("avcodec");
-		System.loadLibrary("swresample");
-		System.loadLibrary("avformat");
-		System.loadLibrary("swscale");
-		System.loadLibrary("avfilter");
-		System.loadLibrary("avdevice");
-		System.loadLibrary("ffmpeg-exec");
-	}
+    private static final FFmpegTaskQueue TASKS = new FFmpegTaskQueue(
+            java.util.concurrent.Executors.newSingleThreadExecutor(),
+            new FFmpegTaskQueue.Runner() {
+                @Override
+                public int start(String[] commands) {
+                    NativeLibraries.ensureLoaded();
+                    return execNative(commands.length, commands);
+                }
+            });
 
-	private static OnEditorListener listener;
-	private static long duration;
+    // Load on the queue worker so loading failures produce a terminal callback.
+    private static final class NativeLibraries {
+        static {
+            System.loadLibrary("avutil");
+            System.loadLibrary("avcodec");
+            System.loadLibrary("swresample");
+            System.loadLibrary("avformat");
+            System.loadLibrary("swscale");
+            System.loadLibrary("avfilter");
+            System.loadLibrary("avdevice");
+            System.loadLibrary("ffmpeg-exec");
+        }
+
+        static void ensureLoaded() { }
+    }
 
 	/**
 	 * 调用底层执行
@@ -47,34 +56,42 @@ public class FFmpegCmd {
 	 * @return
 	 */
 	@Keep
-	public static native int exec(int argc, String[] argv);
+    public static int exec(int argc, String[] argv) {
+        if (argv == null || argc <= 0 || argc != argv.length) {
+            return -1;
+        }
+        // Keep the legacy entry point serialized too. Zero means accepted, as
+        // execution is asynchronous; use the listener overload for outcomes.
+        exec(argv, 0, new OnEditorListener() {
+            @Override public void onSuccess() { }
+            @Override public void onFailure() { }
+            @Override public void onProgress(float progress) { }
+        });
+        return 0;
+    }
+
+    @Keep
+    private static native int execNative(int argc, String[] argv);
 
 	@Keep
 	@VisibleForTesting
-	public static native void exit();
+    public static void exit() {
+        NativeLibraries.ensureLoaded();
+        exitNative();
+    }
 
-	@Keep
-	public static void onExecuted(int ret) {
-		if (listener != null) {
-			if (ret == 0) {
-				listener.onProgress(1);
-				listener.onSuccess();
-				listener = null;
-			} else {
-				listener.onFailure();
-				listener = null;
-			}
-		}
-	}
+    @Keep
+    private static native void exitNative();
 
-	@Keep
-	public static void onProgress(float progress) {
-		if (listener != null) {
-			if (duration != 0) {
-				listener.onProgress(progress / (duration / 1000000) * 0.95f);
-			}
-		}
-	}
+    @Keep
+    public static void onExecuted(int ret) {
+        TASKS.complete(ret);
+    }
+
+    @Keep
+    public static void onProgress(float progress) {
+        TASKS.progress(progress);
+    }
 
 
 	/**
@@ -85,8 +102,6 @@ public class FFmpegCmd {
 	 */
 	@Keep
 	public static void exec(String[] cmds, long duration, OnEditorListener listener) {
-		FFmpegCmd.listener = listener;
-		FFmpegCmd.duration = duration;
-		exec(cmds.length, cmds);
-	}
+        TASKS.submit(cmds, duration, listener);
+    }
 }

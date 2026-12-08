@@ -1,16 +1,11 @@
-//
-// Created by YANGJIE8 on 2020/5/22.
-//
+#ifndef EPMEDIA_FFMPEG_THREAD_H
+#define EPMEDIA_FFMPEG_THREAD_H
 
-#include "libavcodec/avcodec.h"
-#include "libavformat/avformat.h"
-#include "libswscale/swscale.h"
-#include "ffmpeg.h"
-#include <pthread.h>
-#include <string.h>
+/* Ownership of argv transfers to the worker only when start succeeds. */
+int ffmpeg_thread_run_cmd(int argc, char **argv,
+        void (*callback)(int, void *), void *context);
+void *ffmpeg_thread_context(void);
+void ffmpeg_thread_exit(int result);
+int ffmpeg_thread_cancel(void);
 
-int ffmpeg_thread_run_cmd(int cmdnum,char **argv);
-
-int ffmpeg_thread_cancel();
-
-void ffmpeg_thread_callback(void (*cb)(int ret));
+#endif

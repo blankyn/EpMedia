@@ -5,6 +5,7 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.util.Log;
 
+import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -133,13 +134,19 @@ public class EpEditor {
 		}
 		cmd.append(outputOption.outPath);
 		long duration = VideoUitls.getDuration(epVideo.getVideoPath());
-		if (epVideo.getVideoClip()) {
-			long clipTime = (long) ((epVideo.getClipDuration() - epVideo.getClipStart()) * 1000000);
-			duration = clipTime < duration ? clipTime : duration;
-		}
+		duration = getOutputDuration(epVideo, duration);
 		//执行命令
 		execCmd(cmd, duration, onEditorListener);
 	}
+
+    static long getOutputDuration(EpVideo video, long sourceDuration) {
+        if (sourceDuration <= 0 || !video.getVideoClip()) {
+            return Math.max(0, sourceDuration);
+        }
+        long start = (long) (video.getClipStart() * 1000000.0);
+        long requested = (long) (video.getClipDuration() * 1000000.0);
+        return Math.max(0, Math.min(requested, sourceDuration - Math.max(0, start)));
+    }
 
 	/**
 	 * 合并多个视频
@@ -154,17 +161,17 @@ public class EpEditor {
 			MediaExtractor mediaExtractor = new MediaExtractor();
 			try {
 				mediaExtractor.setDataSource(epVideo.getVideoPath());
-			} catch (IOException e) {
-				e.printStackTrace();
+				if (TrackUtils.selectAudioTrack(mediaExtractor) == -1) {
+					isNoAudioTrack = true;
+					break;
+				}
+			} catch (IOException | RuntimeException e) {
+				Log.e("EpEditor", "Unable to inspect merge input", e);
+				onEditorListener.onFailure();
 				return;
-			}
-			int at = TrackUtils.selectAudioTrack(mediaExtractor);
-			if (at == -1) {
-				isNoAudioTrack = true;
+			} finally {
 				mediaExtractor.release();
-				break;
 			}
-			mediaExtractor.release();
 		}
 		//设置默认宽高
 		outputOption.width = outputOption.width == 0 ? DEFAULT_WIDTH : outputOption.width;
@@ -194,7 +201,7 @@ public class EpEditor {
 			cmd.append("-filter_complex");
 			StringBuilder filter_complex = new StringBuilder();
 			for (int i = 0; i < epVideos.size(); i++) {
-				StringBuilder filter = epVideos.get(i).getFilters() == null ? new StringBuilder("") : epVideos.get(i).getFilters().append(",");
+				StringBuilder filter = epVideos.get(i).getFilters() == null ? new StringBuilder("") : new StringBuilder(epVideos.get(i).getFilters()).append(",");
 				filter_complex.append("[").append(i).append(":v]").append(filter).append("scale=").append(outputOption.width).append(":").append(outputOption.height)
 						.append(",setdar=").append(outputOption.getSar()).append("[outv").append(i).append("];");
 			}
@@ -245,10 +252,7 @@ public class EpEditor {
 			long duration = 0;
 			for (EpVideo ep : epVideos) {
 				long d = VideoUitls.getDuration(ep.getVideoPath());
-				if (ep.getVideoClip()) {
-					long clipTime = (long) ((ep.getClipDuration() - ep.getClipStart()) * 1000000);
-					d = clipTime < d ? clipTime : d;
-				}
+				d = getOutputDuration(ep, d);
 				if (d != 0) {
 					duration += d;
 				} else {
@@ -274,12 +278,31 @@ public class EpEditor {
 	 */
 	public static void mergeByLc(Context context, List<EpVideo> epVideos, OutputOption outputOption, final OnEditorListener onEditorListener) {
 		String appDir = context.getCacheDir().getAbsolutePath() + "/EpVideos/";
-		String fileName = "ffmpeg_concat.txt";
+		File concatFile;
+		try {
+			File directory = new File(appDir);
+			if (!directory.isDirectory() && !directory.mkdirs()) {
+				throw new IOException("Unable to create concat directory");
+			}
+			concatFile = File.createTempFile("ffmpeg_concat_", ".txt", directory);
+		} catch (IOException | RuntimeException e) {
+			Log.e("EpEditor", "Unable to create concat file", e);
+			onEditorListener.onFailure();
+			return;
+		}
+		String fileName = concatFile.getName();
 		List<String> videos = new ArrayList<>();
 		for (EpVideo e : epVideos) {
 			videos.add(e.getVideoPath());
 		}
-		FileUtils.writeTxtToFile(videos, appDir, fileName);
+		try {
+			FileUtils.writeConcatFile(videos, concatFile);
+		} catch (IOException | RuntimeException e) {
+			concatFile.delete();
+			Log.e("EpEditor", "Unable to write concat file", e);
+			onEditorListener.onFailure();
+			return;
+		}
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-f").append("concat").append("-safe")
 				.append("0").append("-i").append(appDir + fileName)
@@ -293,7 +316,19 @@ public class EpEditor {
 				break;
 			}
 		}
-		execCmd(cmd, duration, onEditorListener);
+		execCmd(cmd, duration, new OnEditorListener() {
+			@Override public void onSuccess() {
+				concatFile.delete();
+				onEditorListener.onSuccess();
+			}
+			@Override public void onFailure() {
+				concatFile.delete();
+				onEditorListener.onFailure();
+			}
+			@Override public void onProgress(float progress) {
+				onEditorListener.onProgress(progress);
+			}
+		});
 	}
 
 	/**
@@ -308,27 +343,29 @@ public class EpEditor {
 	 */
 	public static void music(String videoin, String audioin, String output, float videoVolume, float audioVolume, OnEditorListener onEditorListener) {
 		MediaExtractor mediaExtractor = new MediaExtractor();
+		CmdList cmd = new CmdList();
 		try {
 			mediaExtractor.setDataSource(videoin);
-		} catch (IOException e) {
-			e.printStackTrace();
+			int at = TrackUtils.selectAudioTrack(mediaExtractor);
+			cmd.append("ffmpeg").append("-y").append("-i").append(videoin);
+			if (at == -1) {
+				int vt = TrackUtils.selectVideoTrack(mediaExtractor);
+				float duration = (float) mediaExtractor.getTrackFormat(vt).getLong(MediaFormat.KEY_DURATION) / 1000 / 1000;
+				cmd.append("-ss").append("0").append("-t").append(duration).append("-i").append(audioin).append("-acodec").append("copy").append("-vcodec").append("copy");
+			} else {
+				cmd.append("-i").append(audioin).append("-filter_complex")
+						.append("[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + videoVolume + "[a0];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + audioVolume + "[a1];[a0][a1]amix=inputs=2:duration=first[aout]")
+						.append("-map").append("[aout]").append("-ac").append("2").append("-c:v")
+						.append("copy").append("-map").append("0:v:0");
+			}
+			cmd.append(output);
+		} catch (IOException | RuntimeException e) {
+			Log.e("EpEditor", "Unable to inspect music input", e);
+			onEditorListener.onFailure();
 			return;
+		} finally {
+			mediaExtractor.release();
 		}
-		int at = TrackUtils.selectAudioTrack(mediaExtractor);
-		CmdList cmd = new CmdList();
-		cmd.append("ffmpeg").append("-y").append("-i").append(videoin);
-		if (at == -1) {
-			int vt = TrackUtils.selectVideoTrack(mediaExtractor);
-			float duration = (float) mediaExtractor.getTrackFormat(vt).getLong(MediaFormat.KEY_DURATION) / 1000 / 1000;
-			cmd.append("-ss").append("0").append("-t").append(duration).append("-i").append(audioin).append("-acodec").append("copy").append("-vcodec").append("copy");
-		} else {
-			cmd.append("-i").append(audioin).append("-filter_complex")
-					.append("[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + videoVolume + "[a0];[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=" + audioVolume + "[a1];[a0][a1]amix=inputs=2:duration=first[aout]")
-					.append("-map").append("[aout]").append("-ac").append("2").append("-c:v")
-					.append("copy").append("-map").append("0:v:0");
-		}
-		cmd.append(output);
-		mediaExtractor.release();
 		long d = VideoUitls.getDuration(videoin);
 		execCmd(cmd, d, onEditorListener);
 	}

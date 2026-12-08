@@ -1,111 +1,110 @@
 #include "Jni_FFmpegCmd.h"
-#include <string.h>
 #include "ffmpeg_thread.h"
-#include "android_log.h"
-#include "cmdutils.h"
+#include <stdlib.h>
+#include <string.h>
 
-static JavaVM *jvm = NULL;
-//java虚拟机
-static jclass m_clazz = NULL;//当前类(面向java)
+/* Each running command owns its JNI reference; no shared callback state. */
+typedef struct {
+    JavaVM *vm;
+    jclass clazz;
+    jmethodID executed;
+    jmethodID progress;
+} JavaCommand;
 
-/**
- * 回调执行Java方法
- * 参看 Jni反射+Java反射
- */
-void callJavaMethod(JNIEnv *env, jclass clazz,int ret) {
-    if (clazz == NULL) {
-        LOGE("---------------clazz isNULL---------------");
-        return;
+static JNIEnv *get_env(JavaVM *vm, int *attached) {
+    JNIEnv *env = NULL;
+    *attached = 0;
+    jint result = (*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6);
+    if (result == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, (void **) &env, NULL) != JNI_OK) return NULL;
+        *attached = 1;
+    } else if (result != JNI_OK) {
+        return NULL;
     }
-    //获取方法ID (I)V指的是方法签名 通过javap -s -public FFmpegCmd 命令生成
-    jmethodID methodID = (*env)->GetStaticMethodID(env, clazz, "onExecuted", "(I)V");
-    if (methodID == NULL) {
-        LOGE("---------------methodID isNULL---------------");
-        return;
-    }
-    //调用该java方法
-    (*env)->CallStaticVoidMethod(env, clazz, methodID,ret);
-}
-void callJavaMethodProgress(JNIEnv *env, jclass clazz,float ret) {
-    if (clazz == NULL) {
-        LOGE("---------------clazz isNULL---------------");
-        return;
-    }
-    //获取方法ID (I)V指的是方法签名 通过javap -s -public FFmpegCmd 命令生成
-    jmethodID methodID = (*env)->GetStaticMethodID(env, clazz, "onProgress", "(F)V");
-    if (methodID == NULL) {
-        LOGE("---------------methodID isNULL---------------");
-        return;
-    }
-    //调用该java方法
-    (*env)->CallStaticVoidMethod(env, clazz, methodID,ret);
+    return env;
 }
 
-/**
- * c语言-线程回调
- */
-static void ffmpeg_callback(int ret) {
-    JNIEnv *env;
-    //附加到当前线程从JVM中取出JNIEnv, C/C++从子线程中直接回到Java里的方法时  必须经过这个步骤
-    (*jvm)->AttachCurrentThread(jvm, (void **) &env, NULL);
-    callJavaMethod(env, m_clazz,ret);
+static void clear_callback_exception(JNIEnv *env) {
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+}
 
-    //完毕-脱离当前线程
-    (*jvm)->DetachCurrentThread(jvm);
+static void command_finished(int result, void *context) {
+    JavaCommand *command = context;
+    JavaVM *vm = command->vm;
+    int attached;
+    JNIEnv *env = get_env(vm, &attached);
+    if (!env) {
+        /* No JNI calls are possible if the VM refuses to attach this thread. */
+        free(command);
+        return;
+    }
+    jclass clazz = (*env)->NewLocalRef(env, command->clazz);
+    jmethodID executed = command->executed;
+    (*env)->DeleteGlobalRef(env, command->clazz);
+    free(command);
+    if (clazz) {
+        (*env)->CallStaticVoidMethod(env, clazz, executed, result);
+        clear_callback_exception(env);
+        (*env)->DeleteLocalRef(env, clazz);
+    }
+    if (attached) (*vm)->DetachCurrentThread(vm);
 }
 
 void ffmpeg_progress(float progress) {
-    JNIEnv *env;
-    (*jvm)->AttachCurrentThread(jvm, (void **) &env, NULL);
-    callJavaMethodProgress(env, m_clazz,progress);
-    (*jvm)->DetachCurrentThread(jvm);
+    JavaCommand *command = ffmpeg_thread_context();
+    if (!command) return;
+    int attached;
+    JNIEnv *env = get_env(command->vm, &attached);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, command->clazz, command->progress, progress);
+    clear_callback_exception(env);
+    if (attached) (*command->vm)->DetachCurrentThread(command->vm);
 }
 
-/*
- * Class:     JniTest_FFmpegCmd
- * Method:    exec
- * Signature: (I[Ljava/lang/String;)I
- */
-JNIEXPORT jint
-
-JNICALL Java_Jni_FFmpegCmd_exec
-        (JNIEnv *env, jclass clazz, jint cmdnum, jobjectArray cmdline) {
-    //---------------------------------C语言 反射Java 相关----------------------------------------
-    //在jni的c线程中不允许使用共用的env环境变量 但JavaVM在整个jvm中是共用的 可通过保存JavaVM指针,到时候再通过JavaVM指针取出JNIEnv *env;
-    //ICS之前(你可把NDK sdk版本改成低于11) 可以直接写m_clazz = clazz;直接赋值,  然而ICS(sdk11) 后便改变了这一机制,在线程中回调java时 不能直接共用变量 必须使用NewGlobalRef创建全局对象
-    //官方文档正在拼命的解释这一原因,参看:http://android-developers.blogspot.jp/2011/11/jni-local-reference-changes-in-ics.html
-    (*env)->GetJavaVM(env, &jvm);
-    m_clazz = (*env)->NewGlobalRef(env, clazz);
-    //---------------------------------C语言 反射Java 相关----------------------------------------
-    //---------------------------------java 数组转C语言数组----------------------------------------
-    int i = 0;//满足NDK所需的C99标准
-    char **argv = NULL;//命令集 二维指针
-    jstring *strr = NULL;
-
-    if (cmdline != NULL) {
-        argv = (char **) malloc(sizeof(char *) * cmdnum);
-        strr = (jstring *) malloc(sizeof(jstring) * cmdnum);
-
-        for (i = 0; i < cmdnum; ++i) {//转换
-            strr[i] = (jstring)(*env)->GetObjectArrayElement(env, cmdline, i);
-            argv[i] = (char *) (*env)->GetStringUTFChars(env, strr[i], 0);
-        }
-
+JNIEXPORT jint JNICALL Java_Jni_FFmpegCmd_execNative(
+        JNIEnv *env, jclass clazz, jint argc, jobjectArray arguments) {
+    if (!arguments || argc <= 0 || (*env)->GetArrayLength(env, arguments) != argc) return -1;
+    JavaCommand *command = calloc(1, sizeof(*command));
+    char **argv = calloc((size_t) argc + 1, sizeof(*argv));
+    if (!command || !argv) {
+        free(command);
+        free(argv);
+        return -1;
     }
-    //---------------------------------java 数组转C语言数组----------------------------------------
-    //---------------------------------执行FFmpeg命令相关----------------------------------------
-    //新建线程 执行ffmpeg 命令
-    ffmpeg_thread_run_cmd(cmdnum, argv);
-    //注册ffmpeg命令执行完毕时的回调
-    ffmpeg_thread_callback(ffmpeg_callback);
-
-    free(strr);
-    return 0;
+    if ((*env)->GetJavaVM(env, &command->vm) != JNI_OK) goto failure;
+    command->clazz = (*env)->NewGlobalRef(env, clazz);
+    if (!command->clazz) goto failure;
+    command->executed = (*env)->GetStaticMethodID(env, clazz, "onExecuted", "(I)V");
+    if (!command->executed) goto failure;
+    command->progress = (*env)->GetStaticMethodID(env, clazz, "onProgress", "(F)V");
+    if (!command->progress) goto failure;
+    for (int i = 0; i < argc; ++i) {
+        jstring argument = (*env)->GetObjectArrayElement(env, arguments, i);
+        if (!argument) goto failure;
+        const char *utf = (*env)->GetStringUTFChars(env, argument, NULL);
+        if (!utf) {
+            (*env)->DeleteLocalRef(env, argument);
+            goto failure;
+        }
+        argv[i] = strdup(utf);
+        (*env)->ReleaseStringUTFChars(env, argument, utf);
+        (*env)->DeleteLocalRef(env, argument);
+        if (!argv[i]) goto failure;
+    }
+    if (ffmpeg_thread_run_cmd(argc, argv, command_finished, command) == 0) return 0;
+failure:
+    for (int i = 0; i < argc; ++i) free(argv[i]);
+    free(argv);
+    if (command->clazz) (*env)->DeleteGlobalRef(env, command->clazz);
+    free(command);
+    return -1;
 }
 
-JNIEXPORT jint
-
-JNICALL Java_Jni_FFmpegCmd_exit
-        (JNIEnv *env, jclass clazz) {
-    return ffmpeg_thread_cancel();
+JNIEXPORT void JNICALL Java_Jni_FFmpegCmd_exitNative(JNIEnv *env, jclass clazz) {
+    (void) env;
+    (void) clazz;
+    ffmpeg_thread_cancel();
 }

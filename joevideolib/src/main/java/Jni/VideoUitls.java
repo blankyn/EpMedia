@@ -29,8 +29,9 @@ public class VideoUitls {
 	 * @return 视频时长（单位微秒）
 	 */
 	public static long getDuration(String url) {
+		MediaExtractor mediaExtractor = null;
 		try {
-			MediaExtractor mediaExtractor = new MediaExtractor();
+			mediaExtractor = new MediaExtractor();
 			mediaExtractor.setDataSource(url);
 			int videoExt = TrackUtils.selectVideoTrack(mediaExtractor);
 			if (videoExt == -1) {
@@ -41,10 +42,13 @@ public class VideoUitls {
 			}
 			MediaFormat mediaFormat = mediaExtractor.getTrackFormat(videoExt);
 			long res = mediaFormat.containsKey(MediaFormat.KEY_DURATION) ? mediaFormat.getLong(MediaFormat.KEY_DURATION) : 0;//时长
-			mediaExtractor.release();
 			return res;
 		} catch (Exception e) {
 			return 0;
+		} finally {
+			if (mediaExtractor != null) {
+				mediaExtractor.release();
+			}
 		}
 	}
 
@@ -55,8 +59,9 @@ public class VideoUitls {
 	 * @return
 	 */
 	public static int getChannelCount(String url) {
+		MediaExtractor mediaExtractor = null;
 		try {
-			MediaExtractor mediaExtractor = new MediaExtractor();
+			mediaExtractor = new MediaExtractor();
 			mediaExtractor.setDataSource(url);
 			int audioExt = TrackUtils.selectAudioTrack(mediaExtractor);
 			if (audioExt == -1) {
@@ -64,10 +69,13 @@ public class VideoUitls {
 			}
 			MediaFormat mediaFormat = mediaExtractor.getTrackFormat(audioExt);
 			int channel = mediaFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT) ? mediaFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 1;
-			mediaExtractor.release();
 			return channel;
 		} catch (Exception e) {
 			return 0;
+		} finally {
+			if (mediaExtractor != null) {
+				mediaExtractor.release();
+			}
 		}
 	}
 }

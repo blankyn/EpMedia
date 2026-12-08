@@ -1,0 +1,152 @@
+package VideoHandle;
+
+import Jni.FFmpegCmd;
+import Jni.VideoUitls;
+import android.content.Context;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import static org.junit.Assert.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+public class EpEditorTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void clipDurationUsesLengthAndRemainingSourceTime() {
+        assertEquals(2000000, EpEditor.getOutputDuration(new EpVideo("in").clip(5, 2), 10000000));
+        assertEquals(500000, EpEditor.getOutputDuration(new EpVideo("in").clip(9.5f, 2), 10000000));
+        assertEquals(0, EpEditor.getOutputDuration(new EpVideo("in").clip(20, 2), 10000000));
+        assertEquals(0, EpEditor.getOutputDuration(new EpVideo("in").clip(5, 2), 0));
+    }
+
+    @Test public void execUsesCorrectClippedProgressDuration() {
+        try (MockedStatic<VideoUitls> metadata = mockStatic(VideoUitls.class);
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            metadata.when(() -> VideoUitls.getDuration("in")).thenReturn(10000000L);
+            EpEditor.exec(new EpVideo("in").clip(5, 2), new EpEditor.OutputOption("out.mp4"), listener());
+            runner.verify(() -> FFmpegCmd.exec(any(String[].class), eq(2000000L), any(OnEditorListener.class)));
+        }
+    }
+
+    @Test public void repeatedMergeDoesNotMutateFiltersAndUsesClippedDurations() {
+        EpVideo first = new EpVideo("first").addFilter("hflip").clip(5, 2);
+        EpVideo second = new EpVideo("second").addFilter("vflip").clip(9.5f, 2);
+        List<String> filters = new ArrayList<>();
+        MediaFormat audio = mock(MediaFormat.class);
+        when(audio.getString(MediaFormat.KEY_MIME)).thenReturn("audio/aac");
+        try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
+                     (extractor, context) -> {
+                         when(extractor.getTrackCount()).thenReturn(1);
+                         when(extractor.getTrackFormat(0)).thenReturn(audio);
+                     });
+             MockedStatic<VideoUitls> metadata = mockStatic(VideoUitls.class);
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            metadata.when(() -> VideoUitls.getDuration(anyString())).thenReturn(10000000L);
+            runner.when(() -> FFmpegCmd.exec(any(String[].class), anyLong(), any(OnEditorListener.class)))
+                    .thenAnswer(invocation -> {
+                        List<String> commands = Arrays.asList((String[]) invocation.getArgument(0));
+                        filters.add(commands.get(commands.indexOf("-filter_complex") + 1));
+                        assertEquals(2500000L, (long) invocation.getArgument(1));
+                        return null;
+                    });
+            for (int i = 0; i < 2; i++) {
+                EpEditor.merge(Arrays.asList(first, second), new EpEditor.OutputOption("out.mp4"), listener());
+            }
+            assertEquals("hflip", first.getFilters().toString());
+            assertEquals("vflip", second.getFilters().toString());
+            assertEquals(2, filters.size());
+            assertEquals(filters.get(0), filters.get(1));
+            for (MediaExtractor probe : probes.constructed()) verify(probe).release();
+        }
+    }
+
+    @Test public void invalidMusicInputReleasesProbeAndReportsFailureOnce() {
+        OnEditorListener listener = listener();
+        try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
+                     (extractor, context) -> doThrow(new IOException("missing"))
+                             .when(extractor).setDataSource(anyString()));
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            EpEditor.music("missing", "audio", "out", 1, 1, listener);
+            verify(listener).onFailure();
+            verifyNoMoreInteractions(listener);
+            verify(probes.constructed().get(0)).release();
+            runner.verifyNoInteractions();
+        }
+    }
+
+    @Test public void invalidMergeInputReleasesProbeAndReportsFailureOnce() {
+        OnEditorListener listener = listener();
+        try (MockedConstruction<MediaExtractor> probes = mockConstruction(MediaExtractor.class,
+                     (extractor, context) -> doThrow(new IllegalStateException("broken"))
+                             .when(extractor).getTrackCount());
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            EpEditor.merge(Arrays.asList(new EpVideo("first"), new EpVideo("second")),
+                    new EpEditor.OutputOption("out"), listener);
+            verify(listener).onFailure();
+            verifyNoMoreInteractions(listener);
+            verify(probes.constructed().get(0)).release();
+            runner.verifyNoInteractions();
+        }
+    }
+
+    @Test public void concatRequestsHaveIndependentFilesAndCleanupOnBothOutcomes() throws Exception {
+        Context context = mock(Context.class);
+        when(context.getCacheDir()).thenReturn(temporary.getRoot());
+        List<File> files = new ArrayList<>();
+        List<OnEditorListener> callbacks = new ArrayList<>();
+        OnEditorListener first = listener();
+        OnEditorListener second = listener();
+        try (MockedStatic<VideoUitls> metadata = mockStatic(VideoUitls.class);
+             MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            runner.when(() -> FFmpegCmd.exec(any(String[].class), anyLong(), any(OnEditorListener.class)))
+                    .thenAnswer(invocation -> {
+                        List<String> commands = Arrays.asList((String[]) invocation.getArgument(0));
+                        files.add(new File(commands.get(commands.indexOf("-i") + 1)));
+                        callbacks.add(invocation.getArgument(2));
+                        return null;
+                    });
+            List<EpVideo> videos = Arrays.asList(new EpVideo("/a b.mp4"), new EpVideo("/c'd.mp4"));
+            EpEditor.mergeByLc(context, videos, new EpEditor.OutputOption("one.mp4"), first);
+            EpEditor.mergeByLc(context, videos, new EpEditor.OutputOption("two.mp4"), second);
+            assertNotEquals(files.get(0), files.get(1));
+            for (File file : files) {
+                assertEquals("file '/a b.mp4'\nfile '/c'\\''d.mp4'\n",
+                        new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            }
+            callbacks.get(0).onSuccess();
+            assertFalse(files.get(0).exists());
+            assertTrue(files.get(1).exists());
+            callbacks.get(1).onFailure();
+            assertFalse(files.get(1).exists());
+            verify(first).onSuccess();
+            verify(second).onFailure();
+        }
+    }
+
+    @Test public void concatWriteFailureReportsFailureAndDoesNotStartNativeTask() throws Exception {
+        Context context = mock(Context.class);
+        when(context.getCacheDir()).thenReturn(temporary.getRoot());
+        OnEditorListener listener = listener();
+        try (MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class)) {
+            EpEditor.mergeByLc(context, Arrays.asList(new EpVideo("bad\npath")),
+                    new EpEditor.OutputOption("out"), listener);
+            verify(listener).onFailure();
+            runner.verifyNoInteractions();
+            assertEquals(0, new File(temporary.getRoot(), "EpVideos").list().length);
+        }
+    }
+
+    private static OnEditorListener listener() { return mock(OnEditorListener.class); }
+}

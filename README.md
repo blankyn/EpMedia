@@ -159,3 +159,27 @@ EpEditor.execCmd("", 0, new OnEditorListener() {
 	}
 });
 ```
+
+
+## 开发与回归验证
+
+编辑任务按提交顺序串行执行。每个任务独立保存监听器和时长；可以在成功或失败回调中继续提交任务。回调仍在工作线程执行，更新 Android UI 时需要切换到主线程。底层兼容入口 `FFmpegCmd.exec(int, String[])` 返回 `0` 表示已接受排队；需要执行结果时请使用带监听器的重载。
+
+```sh
+# JVM 回归测试与 AAR 构建
+sh gradlew :joevideolib:testDebugUnitTest :joevideolib:assembleDebug :joevideolib:assembleRelease
+
+# 原生线程所有权、并发拒绝和资源释放测试（需要支持 ASan/UBSan 的 C 编译器）
+sh scripts/test_native.sh
+
+# 连接设备或模拟器后，验证实际打包的 JNI 库
+sh gradlew :joevideolib:connectedDebugAndroidTest
+```
+
+修改 JNI 源码后，必须重建仓库中三个 ABI 的 `libffmpeg-exec.so`，再构建 AAR：
+
+```sh
+python3 scripts/build_native.py --ndk /path/to/android-ndk-r21e
+```
+
+重建脚本需要 Python 3.9+，下载并校验固定版本 FFmpeg 4.2.2 的源码，按 ABI 生成配置，并链接仓库已有的编解码库。也可用 `--archive /path/to/ffmpeg-4.2.2.tar.xz` 使用已下载的源码包；日志和中间文件默认保存在 `build/native/`。三个 ABI 均链接成功后才替换打包的执行库。

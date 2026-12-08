@@ -1,52 +1,110 @@
-//
-// Created by YANGJIE8 on 2020/5/22.
-//
 #include "ffmpeg_thread.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <errno.h>
 
-pthread_t ntid;
-char **argvs = NULL;
-int num=0;
+int ffmpeg_exec(int argc, char **argv);
 
+typedef struct {
+    int argc;
+    char **argv;
+    void (*callback)(int, void *);
+    void *context;
+} Command;
 
-void *thread(void *arg)
-{   //执行
-    int result = ffmpeg_exec(num, argvs);
-    return ((void *)0);
+static pthread_mutex_t command_lock = PTHREAD_MUTEX_INITIALIZER;
+static int running;
+static pthread_key_t command_key;
+static pthread_once_t key_once = PTHREAD_ONCE_INIT;
+static int key_error;
+
+static void create_key(void) {
+    key_error = pthread_key_create(&command_key, NULL);
 }
-/**
- * 新建子线程执行ffmpeg命令
- */
-int ffmpeg_thread_run_cmd(int cmdnum,char **argv){
-    num=cmdnum;
-    argvs=argv;
 
-    int temp =pthread_create(&ntid,NULL,thread,NULL);
-    if(temp!=0)
-    {
-        //LOGE("can't create thread: %s ",strerror(temp));
-        return 1;
+void *ffmpeg_thread_context(void) {
+    pthread_once(&key_once, create_key);
+    if (key_error) return NULL;
+    Command *command = pthread_getspecific(command_key);
+    return command ? command->context : NULL;
+}
+
+void ffmpeg_thread_exit(int result) {
+    Command *command = pthread_getspecific(command_key);
+    if (command) {
+        void (*callback)(int, void *) = command->callback;
+        void *context = command->context;
+        for (int i = 0; i < command->argc; ++i) free(command->argv[i]);
+        free(command->argv);
+        free(command);
+        pthread_setspecific(command_key, NULL);
+        /* FFmpeg cleanup has finished before exit_program reaches this point. */
+        pthread_mutex_lock(&command_lock);
+        running = 0;
+        pthread_mutex_unlock(&command_lock);
+        if (callback) callback(result, context);
     }
-    return 0;
+    pthread_exit(NULL);
 }
 
-static void (*ffmpeg_callback)(int ret);
-/**
- * 注册线程回调
- */
-void ffmpeg_thread_callback(void (*cb)(int ret)){
-    ffmpeg_callback = cb;
-}
-/**
- * 退出线程
- */
-void ffmpeg_thread_exit(int ret){
-    if (ffmpeg_callback) {
-        ffmpeg_callback(ret);
+static void *run_command(void *argument) {
+    Command *command = argument;
+    if (pthread_setspecific(command_key, command) != 0) {
+        /* Still release ownership and report failure if TLS allocation fails. */
+        void (*callback)(int, void *) = command->callback;
+        void *context = command->context;
+        for (int i = 0; i < command->argc; ++i) free(command->argv[i]);
+        free(command->argv);
+        free(command);
+        pthread_mutex_lock(&command_lock);
+        running = 0;
+        pthread_mutex_unlock(&command_lock);
+        if (callback) callback(-1, context);
+        return NULL;
     }
-    pthread_exit("ffmpeg_thread_exit");
+    int result = ffmpeg_exec(command->argc, command->argv);
+    ffmpeg_thread_exit(result);
+    return NULL;
 }
 
-int ffmpeg_thread_cancel(){
+int ffmpeg_thread_run_cmd(int argc, char **argv,
+        void (*callback)(int, void *), void *context) {
+    pthread_once(&key_once, create_key);
+    if (key_error) return key_error;
+    Command *command = malloc(sizeof(*command));
+    if (!command) return ENOMEM;
+    command->argc = argc;
+    command->argv = argv;
+    command->callback = callback;
+    command->context = context;
+    pthread_mutex_lock(&command_lock);
+    if (running) {
+        pthread_mutex_unlock(&command_lock);
+        free(command);
+        return EBUSY;
+    }
+    running = 1;
+    pthread_mutex_unlock(&command_lock);
+
+    pthread_attr_t attributes;
+    int result = pthread_attr_init(&attributes);
+    if (result == 0) {
+        result = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        if (result == 0) {
+            pthread_t thread;
+            result = pthread_create(&thread, &attributes, run_command, command);
+        }
+        pthread_attr_destroy(&attributes);
+    }
+    if (result != 0) {
+        pthread_mutex_lock(&command_lock);
+        running = 0;
+        pthread_mutex_unlock(&command_lock);
+        free(command);
+    }
+    return result;
+}
+
+int ffmpeg_thread_cancel(void) {
     return -1;
 }
-
