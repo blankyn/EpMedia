@@ -104,4 +104,9 @@ public class FFmpegCmd {
 	public static void exec(String[] cmds, long duration, OnEditorListener listener) {
         TASKS.submit(cmds, duration, listener);
     }
+    /** Preparation runs on the same worker and in the same order as native execution. */
+    public static void exec(FFmpegCommand.Factory factory, OnEditorListener listener) {
+        TASKS.submit(factory, listener);
+    }
+
 }

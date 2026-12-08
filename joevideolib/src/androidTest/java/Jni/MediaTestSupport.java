@@ -86,7 +86,8 @@ final class MediaTestSupport implements AutoCloseable {
     short[] decodeAudio(File input) throws Exception {
         File raw = file("decoded.raw");
         assertTrue("Unable to decode " + input, run("ffmpeg", "-y", "-i", input.getPath(), "-vn",
-                "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "s16le", raw.getPath()));
+                "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "44100",
+                "-c:a", "pcm_s16le", "-f", "s16le", raw.getPath()));
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (FileInputStream stream = new FileInputStream(raw)) {
             byte[] buffer = new byte[4096];

@@ -49,6 +49,13 @@ public class EpDraw {
 		time = ":enable=between(t\\," + start + "\\," + end + ")";
 	}
 
+    EpDraw snapshot() {
+        EpDraw copy = new EpDraw(picPath, picX, picY, picWidth, picHeight, isAnimation);
+        copy.time = time;
+        copy.picFilter = picFilter;
+        return copy;
+    }
+
 	public String getPicPath() {
 		return picPath;
 	}

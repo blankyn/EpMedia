@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import Jni.FFmpegCmd;
+import Jni.FFmpegCommand;
 import Jni.FileUtils;
 import Jni.TrackUtils;
 import Jni.VideoUitls;
@@ -51,6 +52,12 @@ public class EpEditor {
 	 * @param outputOption 输出选项配置
 	 */
 	public static void exec(EpVideo epVideo, OutputOption outputOption, OnEditorListener onEditorListener) {
+        final EpVideo video = epVideo.snapshot();
+        final OutputOption output = snapshot(outputOption);
+        FFmpegCmd.exec(() -> prepareExec(video, output), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareExec(EpVideo epVideo, OutputOption outputOption) throws Exception {
 		boolean isFilter = false;
 		ArrayList<EpDraw> epDraws = epVideo.getEpDraws();
 		//开始处理
@@ -136,8 +143,9 @@ public class EpEditor {
 		long duration = VideoUitls.getDuration(epVideo.getVideoPath());
 		duration = getOutputDuration(epVideo, duration);
 		//执行命令
-		execCmd(cmd, duration, onEditorListener);
+		return command(cmd, duration);
 	}
+
 
     static long getOutputDuration(EpVideo video, long sourceDuration) {
         if (sourceDuration <= 0 || !video.getVideoClip()) {
@@ -155,23 +163,38 @@ public class EpEditor {
 	 * @param outputOption 输出选项配置
 	 */
 	public static void merge(List<EpVideo> epVideos, OutputOption outputOption, OnEditorListener onEditorListener) {
+        final List<EpVideo> videos = snapshot(epVideos);
+        final OutputOption output = snapshot(outputOption);
+        FFmpegCmd.exec(() -> prepareMerge(videos, output), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareMerge(List<EpVideo> epVideos, OutputOption outputOption) throws Exception {
 		boolean[] hasAudio = new boolean[epVideos.size()];
 		boolean includeAudio = false;
+        int maxChannels = 0;
+        int minChannels = Integer.MAX_VALUE;
 		for (int i = 0; i < epVideos.size(); i++) {
 			MediaExtractor mediaExtractor = new MediaExtractor();
 			try {
 				mediaExtractor.setDataSource(epVideos.get(i).getVideoPath());
-				hasAudio[i] = TrackUtils.selectAudioTrack(mediaExtractor) != -1;
+				int audioTrack = TrackUtils.selectAudioTrack(mediaExtractor);
+                hasAudio[i] = audioTrack != -1;
+                if (hasAudio[i]) {
+                    MediaFormat audioFormat = mediaExtractor.getTrackFormat(audioTrack);
+                    int channels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                    if (channels <= 0) throw new IOException("Missing audio channel count");
+                    maxChannels = Math.max(maxChannels, channels);
+                    minChannels = Math.min(minChannels, channels);
+                }
 				includeAudio |= hasAudio[i];
-			} catch (IOException | RuntimeException e) {
-				Log.e("EpEditor", "Unable to inspect merge input", e);
-				onEditorListener.onFailure();
-				return;
 			} finally {
 				mediaExtractor.release();
 			}
 		}
-		long[] segmentDurations = new long[epVideos.size()];
+		boolean normalizeChannels = includeAudio && (minChannels != maxChannels);
+        for (boolean audio : hasAudio) normalizeChannels |= includeAudio && !audio;
+        String channelLayout = maxChannels + "c";
+        long[] segmentDurations = new long[epVideos.size()];
 		long duration = 0;
 		boolean durationKnown = true;
 		for (int i = 0; i < epVideos.size(); i++) {
@@ -181,8 +204,7 @@ public class EpEditor {
 				durationKnown = false;
 				// An unbounded silence source would prevent concat from advancing.
 				if (includeAudio && !hasAudio[i]) {
-					onEditorListener.onFailure();
-					return;
+					throw new IllegalArgumentException("Invalid media parameters or duration");
 				}
 			}
 			duration += segmentDurations[i];
@@ -246,13 +268,16 @@ public class EpEditor {
 			if (includeAudio) {
 				for (int i = 0; i < epVideos.size(); i++) {
 					if (hasAudio[i]) {
-						filter_complex.append("[").append(i).append(":a]aresample=44100,")
-								.append("aformat=sample_fmts=fltp:channel_layouts=stereo,asetpts=PTS-STARTPTS");
+						// Input timestamps share FFmpeg's input origin. Fill leading
+                        // silence before normalizing; never erase the audio delay.
+                        filter_complex.append("[").append(i)
+                                .append(":a]aresample=44100:async=1:first_pts=0,aformat=sample_fmts=fltp");
+                        if (normalizeChannels) filter_complex.append(":channel_layouts=").append(channelLayout);
 						if (segmentDurations[i] > 0) {
 							filter_complex.append(",apad,atrim=duration=").append(segmentDurations[i] / 1000000.0);
 						}
 					} else {
-						filter_complex.append("anullsrc=r=44100:cl=stereo,atrim=duration=")
+						filter_complex.append("anullsrc=r=44100:cl=").append(channelLayout).append(",atrim=duration=")
 								.append(segmentDurations[i] / 1000000.0).append(",asetpts=PTS-STARTPTS");
 					}
 					filter_complex.append("[outa").append(i).append("];");
@@ -270,11 +295,12 @@ public class EpEditor {
 			cmd.append(outputOption.getOutputInfo().split(" "));
 			cmd.append("-preset").append("superfast").append(outputOption.outPath);
 			//执行命令
-			execCmd(cmd, duration, onEditorListener);
+			return command(cmd, duration);
 		} else {
 			throw new RuntimeException("Need more than one video");
 		}
 	}
+
 
 	/**
 	 * 无损合并多个视频
@@ -287,59 +313,42 @@ public class EpEditor {
 	 * @param onEditorListener 回调监听
 	 */
 	public static void mergeByLc(Context context, List<EpVideo> epVideos, OutputOption outputOption, final OnEditorListener onEditorListener) {
-		String appDir = context.getCacheDir().getAbsolutePath() + "/EpVideos/";
-		File concatFile;
-		try {
-			File directory = new File(appDir);
-			if (!directory.isDirectory() && !directory.mkdirs()) {
-				throw new IOException("Unable to create concat directory");
-			}
-			concatFile = File.createTempFile("ffmpeg_concat_", ".txt", directory);
-		} catch (IOException | RuntimeException e) {
-			Log.e("EpEditor", "Unable to create concat file", e);
-			onEditorListener.onFailure();
-			return;
-		}
-		String fileName = concatFile.getName();
-		List<String> videos = new ArrayList<>();
-		for (EpVideo e : epVideos) {
-			videos.add(e.getVideoPath());
-		}
-		try {
-			FileUtils.writeConcatFile(videos, concatFile);
-		} catch (IOException | RuntimeException e) {
-			concatFile.delete();
-			Log.e("EpEditor", "Unable to write concat file", e);
-			onEditorListener.onFailure();
-			return;
-		}
-		CmdList cmd = new CmdList();
-		cmd.append("ffmpeg").append("-y").append("-f").append("concat").append("-safe")
-				.append("0").append("-i").append(appDir + fileName)
-				.append("-c").append("copy").append(outputOption.outPath);
-		long duration = 0;
-		for (EpVideo ep : epVideos) {
-			long d = VideoUitls.getDuration(ep.getVideoPath());
-			if (d != 0) {
-				duration += d;
-			} else {
-				break;
-			}
-		}
-		execCmd(cmd, duration, new OnEditorListener() {
-			@Override public void onSuccess() {
-				concatFile.delete();
-				onEditorListener.onSuccess();
-			}
-			@Override public void onFailure() {
-				concatFile.delete();
-				onEditorListener.onFailure();
-			}
-			@Override public void onProgress(float progress) {
-				onEditorListener.onProgress(progress);
-			}
-		});
-	}
+        final List<EpVideo> videos = snapshot(epVideos);
+        final OutputOption output = snapshot(outputOption);
+        final Context application = context.getApplicationContext();
+        if (application == null) throw new IllegalArgumentException("Application context is required");
+        FFmpegCmd.exec(() -> prepareMergeByLc(application, videos, output), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareMergeByLc(Context context, List<EpVideo> epVideos, OutputOption outputOption) throws Exception {
+        File directory = new File(context.getCacheDir(), "EpVideos");
+        if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+            throw new IOException("Unable to create concat directory");
+        }
+        final File concatFile = File.createTempFile("ffmpeg_concat_", ".txt", directory);
+        try {
+            List<String> paths = new ArrayList<>();
+            long duration = 0;
+            boolean known = true;
+            for (EpVideo video : epVideos) {
+                paths.add(video.getVideoPath());
+                long value = VideoUitls.getDuration(video.getVideoPath());
+                known &= value > 0;
+                duration += value;
+            }
+            FileUtils.writeConcatFile(paths, concatFile);
+            CmdList cmd = new CmdList();
+            cmd.append("ffmpeg").append("-y").append("-f").append("concat").append("-safe")
+                    .append("0").append("-i").append(concatFile.getAbsolutePath())
+                    .append("-c").append("copy").append(outputOption.outPath);
+            return new FFmpegCommand(cmd.toArray(new String[cmd.size()]), known ? duration : 0,
+                    () -> concatFile.delete());
+        } catch (Exception error) {
+            concatFile.delete();
+            throw error;
+        }
+    }
+
 
 	/**
 	 * 添加背景音乐
@@ -352,6 +361,10 @@ public class EpEditor {
 	 * @param onEditorListener 回调监听
 	 */
 	public static void music(String videoin, String audioin, String output, float videoVolume, float audioVolume, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> prepareMusic(videoin, audioin, output, videoVolume, audioVolume), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareMusic(String videoin, String audioin, String output, float videoVolume, float audioVolume) throws Exception {
 		MediaExtractor mediaExtractor = new MediaExtractor();
 		CmdList cmd = new CmdList();
 		try {
@@ -371,16 +384,13 @@ public class EpEditor {
 						.append("copy").append("-map").append("0:v:0");
 			}
 			cmd.append(output);
-		} catch (IOException | RuntimeException e) {
-			Log.e("EpEditor", "Unable to inspect music input", e);
-			onEditorListener.onFailure();
-			return;
 		} finally {
 			mediaExtractor.release();
 		}
 		long d = VideoUitls.getDuration(videoin);
-		execCmd(cmd, d, onEditorListener);
+		return command(cmd, d);
 	}
+
 
 	/**
 	 * 音视频分离
@@ -391,6 +401,10 @@ public class EpEditor {
 	 * @param onEditorListener 回调监听
 	 */
 	public static void demuxer(String videoin, String out, Format format, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> prepareDemuxer(videoin, out, format), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareDemuxer(String videoin, String out, Format format) throws Exception {
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-i").append(videoin);
 		switch (format) {
@@ -403,8 +417,9 @@ public class EpEditor {
 		}
 		cmd.append(out);
 		long d = VideoUitls.getDuration(videoin);
-		execCmd(cmd, d, onEditorListener);
+		return command(cmd, d);
 	}
+
 
 	/**
 	 * 音视频倒放
@@ -416,10 +431,13 @@ public class EpEditor {
 	 * @param onEditorListener 回调监听
 	 */
 	public static void reverse(String videoin, String out, boolean vr, boolean ar, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> prepareReverse(videoin, out, vr, ar), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareReverse(String videoin, String out, boolean vr, boolean ar) throws Exception {
 		if (!vr && !ar) {
 			Log.e("ffmpeg", "parameter error");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-i").append(videoin).append("-filter_complex");
@@ -442,8 +460,9 @@ public class EpEditor {
 		}
 		cmd.append("-preset").append("superfast").append(out);
 		long d = VideoUitls.getDuration(videoin);
-		execCmd(cmd, d, onEditorListener);
+		return command(cmd, d);
 	}
+
 
 	/**
 	 * 音视频变速
@@ -455,10 +474,13 @@ public class EpEditor {
 	 * @param onEditorListener 回调接口
 	 */
 	public static void changePTS(String videoin, String out, float times, PTS pts, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> prepareChangePTS(videoin, out, times, pts), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareChangePTS(String videoin, String out, float times, PTS pts) throws Exception {
 		if (times < 0.25f || times > 4.0f) {
 			Log.e("ffmpeg", "times can only be 0.25 to 4");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-i").append(videoin);
@@ -485,8 +507,9 @@ public class EpEditor {
 		long d = VideoUitls.getDuration(videoin);
 		double dd = d / times;
 		long ddd = (long) dd;
-		execCmd(cmd, ddd, onEditorListener);
+		return command(cmd, ddd);
 	}
+
 
 	/**
 	 * 视频转图片
@@ -499,23 +522,26 @@ public class EpEditor {
 	 * @param onEditorListener	回调接口
 	 */
 	public static void video2pic(String videoin, String out, int w, int h, float rate, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> prepareVideo2pic(videoin, out, w, h, rate), onEditorListener);
+    }
+
+    private static FFmpegCommand prepareVideo2pic(String videoin, String out, int w, int h, float rate) throws Exception {
 		if (w <= 0 || h <= 0) {
 			Log.e("ffmpeg", "width and height must greater than 0");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		if(rate <= 0){
 			Log.e("ffmpeg", "rate must greater than 0");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-i").append(videoin)
 				.append("-r").append(rate).append("-s").append(w+"x"+h).append("-q:v").append(2)
 				.append("-f").append("image2").append("-preset").append("superfast").append(out);
 		long d = VideoUitls.getDuration(videoin);
-		execCmd(cmd, d, onEditorListener);
+		return command(cmd, d);
 	}
+
 
 	/**
 	 * 图片转视频
@@ -528,15 +554,17 @@ public class EpEditor {
 	 * @param onEditorListener	回调接口
 	 */
 	public static void pic2video(String videoin, String out, int w, int h, float rate, OnEditorListener onEditorListener) {
+        FFmpegCmd.exec(() -> preparePic2video(videoin, out, w, h, rate), onEditorListener);
+    }
+
+    private static FFmpegCommand preparePic2video(String videoin, String out, int w, int h, float rate) throws Exception {
 		if (w < 0 || h < 0) {
 			Log.e("ffmpeg", "width and height must greater than 0");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		if(rate <= 0){
 			Log.e("ffmpeg", "rate must greater than 0");
-			onEditorListener.onFailure();
-			return;
+			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		CmdList cmd = new CmdList();
 		cmd.append("ffmpeg").append("-y").append("-f").append("image2").append("-i").append(videoin)
@@ -548,8 +576,9 @@ public class EpEditor {
 				}
 		cmd.append(out);
 		long d = VideoUitls.getDuration(videoin);
-		execCmd(cmd, d, onEditorListener);
+		return command(cmd, d);
 	}
+
 
 
 	/**
@@ -676,35 +705,25 @@ public class EpEditor {
 		});
 	}
 
-	/**
-	 * 开始处理
-	 *
-	 * @param cmd              命令
-	 * @param duration         视频时长（单位微秒）
-	 * @param onEditorListener 回调接口
-	 */
-	private static void execCmd(CmdList cmd, long duration, final OnEditorListener onEditorListener) {
-		String[] cmds = cmd.toArray(new String[cmd.size()]);
-		String cmdLog = "";
-		for (String ss : cmds) {
-			cmdLog += cmds;
-		}
-		Log.v("EpMediaF", "cmd:" + cmdLog);
-		FFmpegCmd.exec(cmds, duration, new OnEditorListener() {
-			@Override
-			public void onSuccess() {
-				onEditorListener.onSuccess();
-			}
+    /** Creates the immutable result of background preparation. */
+    private static FFmpegCommand command(CmdList cmd, long duration) {
+        return new FFmpegCommand(cmd.toArray(new String[cmd.size()]), duration);
+    }
 
-			@Override
-			public void onFailure() {
-				onEditorListener.onFailure();
-			}
+    private static List<EpVideo> snapshot(List<EpVideo> videos) {
+        List<EpVideo> copy = new ArrayList<>();
+        for (EpVideo video : videos) copy.add(video.snapshot());
+        return copy;
+    }
 
-			@Override
-			public void onProgress(final float progress) {
-				onEditorListener.onProgress(progress);
-			}
-		});
-	}
+    private static OutputOption snapshot(OutputOption option) {
+        OutputOption copy = new OutputOption(option.outPath);
+        copy.width = option.width;
+        copy.height = option.height;
+        copy.sar = option.sar;
+        copy.frameRate = option.frameRate;
+        copy.bitRate = option.bitRate;
+        copy.outFormat = option.outFormat;
+        return copy;
+    }
 }

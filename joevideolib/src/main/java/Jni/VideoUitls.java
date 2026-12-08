@@ -2,6 +2,7 @@ package Jni;
 
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import androidx.annotation.WorkerThread;
 
 
 
@@ -28,6 +29,7 @@ public class VideoUitls {
 	 * @param url
 	 * @return 视频时长（单位微秒）
 	 */
+    @WorkerThread
 	public static long getDuration(String url) {
 		MediaExtractor mediaExtractor = null;
 		try {
@@ -58,6 +60,7 @@ public class VideoUitls {
 	 * @param url
 	 * @return
 	 */
+    @WorkerThread
 	public static int getChannelCount(String url) {
 		MediaExtractor mediaExtractor = null;
 		try {

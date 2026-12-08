@@ -8,6 +8,10 @@ import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import VideoHandle.OnEditorListener;
 import static org.junit.Assert.*;
 
@@ -141,6 +145,96 @@ public class FFmpegTaskQueueTest {
             queue.complete(0);
         }
         assertEquals(8, started.size());
+    }
+
+    @Test public void preparationStaysInSubmissionOrderAndFailuresReleaseQueue() {
+        List<String> prepared = new ArrayList<>();
+        RecordingListener failed = new RecordingListener();
+        queue.submit(() -> {
+            prepared.add("first");
+            throw new java.io.IOException("probe failed");
+        }, failed);
+        queue.submit(() -> {
+            prepared.add("second");
+            return new FFmpegCommand(new String[]{"second"}, 1);
+        }, new RecordingListener());
+        assertTrue(prepared.isEmpty());
+        work.remove().run();
+        assertEquals(Arrays.asList("first"), prepared);
+        assertEquals(1, failed.failures);
+        work.remove().run();
+        assertEquals(Arrays.asList("first", "second"), prepared);
+        assertEquals(Arrays.asList("second"), started);
+        queue.complete(0);
+    }
+
+    @Test public void commandCleanupPrecedesCallbackAndRunsOnceOnStartFailure() {
+        AtomicInteger cleanup = new AtomicInteger();
+        RecordingListener listener = new RecordingListener() {
+            @Override public void onFailure() {
+                assertEquals(1, cleanup.get());
+                super.onFailure();
+            }
+        };
+        FFmpegTaskQueue failing = new FFmpegTaskQueue(work::add, arguments -> -1);
+        FFmpegCommand command = new FFmpegCommand(new String[]{"cmd"}, 1, cleanup::incrementAndGet);
+        failing.submit(() -> command, listener);
+        work.remove().run();
+        failing.complete(1);
+        command.close();
+        assertEquals(1, listener.failures);
+        assertEquals(1, cleanup.get());
+    }
+
+    @Test public void preparationUsesWorkerAndDoesNotBlockSubmission() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), finished = new CountDownLatch(1);
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        FFmpegTaskQueue asynchronous = new FFmpegTaskQueue(executor, arguments -> -1);
+        try {
+            asynchronous.submit(() -> {
+                worker.set(Thread.currentThread());
+                entered.countDown();
+                if (!release.await(5, TimeUnit.SECONDS)) throw new java.io.IOException("timeout");
+                return new FFmpegCommand(new String[]{"cmd"}, 1);
+            }, new RecordingListener() {
+                @Override public void onFailure() { finished.countDown(); }
+            });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertNotSame(Thread.currentThread(), worker.get());
+            release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test public void blockedProgressListenerDoesNotBlockNewSubmissions() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1), submitted = new CountDownLatch(1);
+        queue.submit(new String[]{"first"}, 1000000, new RecordingListener() {
+            @Override public void onProgress(float progress) {
+                entered.countDown();
+                try { release.await(5, TimeUnit.SECONDS); }
+                catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            }
+        });
+        work.remove().run();
+        Thread progress = new Thread(() -> queue.progress(0.5f));
+        Thread submission = new Thread(() -> {
+            queue.submit(new String[]{"second"}, 1, new RecordingListener());
+            submitted.countDown();
+        });
+        try {
+            progress.start();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            submission.start();
+            assertTrue(submitted.await(2, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            progress.join(5000);
+            submission.join(5000);
+        }
     }
 
     private static class RecordingListener implements OnEditorListener {

@@ -40,6 +40,16 @@ public class EpVideo {
 		epPics = new ArrayList<>();
 	}
 
+    EpVideo snapshot() {
+        EpVideo copy = new EpVideo(videoPath);
+        copy.isClip = isClip;
+        copy.clipStart = clipStart;
+        copy.clipDuration = clipDuration;
+        copy.filter = filter == null ? null : new StringBuilder(filter);
+        for (EpDraw draw : epPics) copy.epPics.add(draw.snapshot());
+        return copy;
+    }
+
 	private StringBuilder getFilter() {
 		if (filter == null || filter.toString().equals("")) {
 			filter = new StringBuilder();

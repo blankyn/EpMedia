@@ -25,16 +25,18 @@ final class FFmpegTaskQueue {
         this.runner = runner;
     }
 
-    synchronized void submit(String[] commands, long duration, OnEditorListener listener) {
-        if (commands == null || commands.length == 0 || listener == null) {
-            throw new IllegalArgumentException("Commands and listener are required");
+    void submit(String[] commands, long duration, OnEditorListener listener) {
+        final FFmpegCommand command = new FFmpegCommand(commands, duration);
+        submit(new FFmpegCommand.Factory() {
+            @Override public FFmpegCommand prepare() { return command; }
+        }, listener);
+    }
+
+    synchronized void submit(FFmpegCommand.Factory factory, OnEditorListener listener) {
+        if (factory == null || listener == null) {
+            throw new IllegalArgumentException("Preparation and listener are required");
         }
-        for (String command : commands) {
-            if (command == null) {
-                throw new IllegalArgumentException("Command arguments must not be null");
-            }
-        }
-        pending.add(new Task(commands.clone(), duration, listener));
+        pending.add(new Task(factory, listener));
         startNext();
     }
 
@@ -49,8 +51,13 @@ final class FFmpegTaskQueue {
             public void run() {
                 int result;
                 try {
-                    result = runner.start(task.commands);
-                } catch (RuntimeException | LinkageError error) {
+                    FFmpegCommand command = task.factory.prepare();
+                    if (command == null) throw new IllegalStateException("Preparation returned no command");
+                    synchronized (FFmpegTaskQueue.this) {
+                        task.command = command;
+                    }
+                    result = runner.start(command.getArguments());
+                } catch (Exception | LinkageError error) {
                     LOGGER.log(Level.WARNING, "Unable to start FFmpeg", error);
                     result = -1;
                 }
@@ -61,14 +68,19 @@ final class FFmpegTaskQueue {
         });
     }
 
-    synchronized void progress(float seconds) {
-        if (active == null || completing || active.duration <= 0
-                || Float.isNaN(seconds) || Float.isInfinite(seconds)) {
-            return;
+    void progress(float seconds) {
+        final OnEditorListener listener;
+        final float progress;
+        synchronized (this) {
+            if (active == null || completing || active.command == null || active.command.duration <= 0
+                    || Float.isNaN(seconds) || Float.isInfinite(seconds)) {
+                return;
+            }
+            listener = active.listener;
+            progress = (float) Math.max(0, Math.min(0.95,
+                    seconds * 1000000.0 / active.command.duration * 0.95));
         }
-        float progress = (float) Math.max(0, Math.min(0.95,
-                seconds * 1000000.0 / active.duration * 0.95));
-        notifyProgress(active.listener, progress);
+        notifyProgress(listener, progress);
     }
 
     void complete(int result) {
@@ -81,6 +93,13 @@ final class FFmpegTaskQueue {
             completing = true;
         }
         try {
+            if (task.command != null) {
+                try {
+                    task.command.close();
+                } catch (RuntimeException error) {
+                    LOGGER.log(Level.WARNING, "FFmpeg resource cleanup failed", error);
+                }
+            }
             if (result == 0) {
                 notifyProgress(task.listener, 1);
                 task.listener.onSuccess();
@@ -107,13 +126,12 @@ final class FFmpegTaskQueue {
     }
 
     private static final class Task {
-        final String[] commands;
-        final long duration;
+        final FFmpegCommand.Factory factory;
         final OnEditorListener listener;
+        FFmpegCommand command;
 
-        Task(String[] commands, long duration, OnEditorListener listener) {
-            this.commands = commands;
-            this.duration = duration;
+        Task(FFmpegCommand.Factory factory, OnEditorListener listener) {
+            this.factory = factory;
             this.listener = listener;
         }
     }
