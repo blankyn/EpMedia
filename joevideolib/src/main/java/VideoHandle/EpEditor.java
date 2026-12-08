@@ -90,7 +90,7 @@ public class EpEditor {
 			filter_complex.append("[0:v]").append(epVideo.getFilters() != null ? epVideo.getFilters() + "," : "")
 					.append("scale=").append(outputOption.width == 0 ? "iw" : outputOption.width).append(":")
 					.append(outputOption.height == 0 ? "ih" : outputOption.height)
-					.append(outputOption.width == 0 ? "" : ",setdar=" + outputOption.getSar()).append("[outv0];");
+					.append(outputOption.width == 0 && outputOption.sar == 6 ? "" : ",setdar=" + outputOption.getSar()).append("[outv0];");
 			for (int i = 0; i < epDraws.size(); i++) {
 				filter_complex.append("[").append(i + 1).append(":0]").append(epDraws.get(i).getPicFilter()).append("scale=").append(epDraws.get(i).getPicWidth()).append(":")
 						.append(epDraws.get(i).getPicHeight()).append("[outv").append(i + 1).append("];");
@@ -131,6 +131,12 @@ public class EpEditor {
 					isFilter = true;
 				}
 			}
+            if (outputOption.width == 0 && outputOption.sar != 6) {
+                if (filter_complex.length() == 0) cmd.append("-filter_complex");
+                else filter_complex.append(",");
+                filter_complex.append("setdar=").append(outputOption.getSar());
+                isFilter = true;
+            }
 			if (!filter_complex.toString().equals("")) {
 				cmd.append(filter_complex.toString());
 			}
@@ -216,7 +222,7 @@ public class EpEditor {
 		boolean durationKnown = true;
 		for (int i = 0; i < epVideos.size(); i++) {
 			EpVideo video = epVideos.get(i);
-			segmentDurations[i] = getOutputDuration(video, VideoUitls.getDuration(video.getVideoPath()));
+			segmentDurations[i] = getOutputDuration(video, FFmpegCmd.getVideoTimelineDuration(video.getVideoPath()));
 			if (segmentDurations[i] <= 0) {
 				durationKnown = false;
 				// 无限静音源会让 concat 无法推进，因此未知时长的静音片段必须提前失败。
@@ -257,7 +263,7 @@ public class EpEditor {
 			for (int i = 0; i < epVideos.size(); i++) {
 				StringBuilder filter = epVideos.get(i).getFilters() == null ? new StringBuilder("") : new StringBuilder(epVideos.get(i).getFilters()).append(",");
 				filter_complex.append("[").append(i).append(":v]").append(filter).append("scale=").append(outputOption.width).append(":").append(outputOption.height)
-						.append(",setdar=").append(outputOption.getSar()).append(",setpts=PTS-STARTPTS[outv").append(i).append("];");
+						.append(",setdar=").append(outputOption.getSar()).append("[outv").append(i).append("];");
 			}
 			//添加标记和处理宽高
 			int drawNum = epVideos.size();//图标计数器
@@ -281,7 +287,8 @@ public class EpEditor {
 					filter_complex.append("[outv").append(i).append("];");
 				}
 			}
-			// 每段视频和对应音轨成对拼接，确保短音轨或静音片段不会令后段声音提前。
+			// 不单独归零视频时间戳：两个流沿用 FFmpeg 的公共输入原点，保留相对延迟。
+            // 片段长度也按该公共时间轴计算，包含视频前导间隔，避免过早截断音频。
 			if (includeAudio) {
 				for (int i = 0; i < epVideos.size(); i++) {
 					if (hasAudio[i]) {
@@ -303,13 +310,19 @@ public class EpEditor {
 				filter_complex.append("[outv").append(i).append("]");
 				if (includeAudio) filter_complex.append("[outa").append(i).append("]");
 			}
-			filter_complex.append("concat=n=").append(epVideos.size()).append(":v=1:a=")
-					.append(includeAudio ? "1[outv][outa]" : "0[outv]");
+            String videoLabel = outputOption.frameRate > 0 ? "[joinedv]" : "[outv]";
+            filter_complex.append("concat=n=").append(epVideos.size()).append(":v=1:a=")
+                    .append(includeAudio ? "1" : "0").append(videoLabel);
+            if (includeAudio) filter_complex.append("[outa]");
+            if (outputOption.frameRate > 0) {
+                // 不指定 fps 的 start_time，沿用首帧时间起点，避免从零补画面。
+                filter_complex.append(";[joinedv]fps=").append(outputOption.frameRate).append("[outv]");
+            }
 			cmd.append(filter_complex.toString());
 			cmd.append("-map").append("[outv]");
 			if (includeAudio) cmd.append("-map").append("[outa]");
 			cmd.append(outputOption.getOutputInfo().split(" "));
-			cmd.append("-preset").append("superfast").append(outputOption.outPath);
+			cmd.append("-vsync").append("vfr").append("-preset").append("superfast").append(outputOption.outPath);
 			//执行命令
 			return command(cmd, duration);
 		} else {
@@ -545,7 +558,8 @@ public class EpEditor {
 
 
 	/**
-	 * 提交图片序列转视频任务，rate 为输出帧率，videoin 可包含图片序号占位符。
+	 * 提交图片序列转视频任务，rate 同时设置序列输入节奏和输出帧率，避免重采样丢图。
+	 * videoin 可包含图片序号占位符。
 	 */
 	public static void pic2video(String videoin, String out, int w, int h, float rate, OnEditorListener onEditorListener) {
         FFmpegCmd.exec(() -> preparePic2video(videoin, out, w, h, rate), onEditorListener);
@@ -565,7 +579,8 @@ public class EpEditor {
 			throw new IllegalArgumentException("Invalid media parameters or duration");
 		}
 		CmdList cmd = new CmdList();
-		cmd.append("ffmpeg").append("-y").append("-f").append("image2").append("-i").append(videoin)
+		cmd.append("ffmpeg").append("-y").append("-f").append("image2")
+                .append("-framerate").append(rate).append("-i").append(videoin)
 				.append("-vcodec").append("libx264")
 				.append("-r").append(rate);
 //				.append("-b").append("10M");
@@ -604,7 +619,7 @@ public class EpEditor {
 		/**
 		 * 可选的 -f 格式名称；空字符串表示不显式指定封装格式。
 		 */
-		public String outFormat = "";//输出格式(目前暂时只支持mp4,x264,mp3,gif)
+		public String outFormat = "";// FFmpeg 封装器名称；未指定时由输出路径选择格式。
 		/**
 		 * 目标宽度，单位像素；0 在单视频流程中表示不主动缩放，在合并中使用默认宽度。
 		 */

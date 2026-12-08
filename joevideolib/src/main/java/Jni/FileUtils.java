@@ -86,7 +86,8 @@ public class FileUtils {
 
 	//创建文件夹
 	/**
-	 * 旧版单层目录创建辅助方法；使用 mkdir，不递归创建父目录，失败仅记录日志。
+	 * 旧版单层目录创建辅助方法，使用 mkdir，不递归创建父目录。
+	 * 仅异常会写入日志；mkdir 返回 false 时，当前兼容实现不会另行报告失败。
 	 */
 	public static void makeRootDirectory(String filePath) {
 		File file = null;

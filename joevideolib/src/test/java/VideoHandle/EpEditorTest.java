@@ -271,6 +271,8 @@ public class EpEditorTest {
      */
     private static MockedStatic<FFmpegCmd> mockRunner() {
         MockedStatic<FFmpegCmd> runner = mockStatic(FFmpegCmd.class);
+        runner.when(() -> FFmpegCmd.getVideoTimelineDuration(anyString()))
+                .thenAnswer(invocation -> VideoUitls.getDuration(invocation.getArgument(0)));
         runner.when(() -> FFmpegCmd.exec(any(FFmpegCommand.Factory.class), any(OnEditorListener.class)))
                 .thenAnswer(invocation -> {
                     OnEditorListener listener = invocation.getArgument(1);

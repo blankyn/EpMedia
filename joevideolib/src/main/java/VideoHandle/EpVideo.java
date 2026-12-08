@@ -152,7 +152,8 @@ public class EpVideo {
 	}
 
 	/**
-	 * 保存裁剪区域并拼接 crop 滤镜；尺寸和起点使用原视频像素坐标。
+	 * 保存裁剪区域并按调用顺序追加 crop；坐标基于执行到该滤镜时的输入画面。
+	 * 前置旋转、缩放等滤镜会改变坐标系，并非始终基于原视频。
 	 * 不在此检查区域是否超出输入范围，媒体有效性由后台执行阶段处理。
 	 */
 	public EpVideo crop(float width, float height, float x, float y) {
@@ -248,7 +249,7 @@ public class EpVideo {
 		float y;
 
 		/**
-		 * 保存区域宽高和起点，所有值均使用原视频像素坐标。
+		 * 保存区域宽高和起点，所有值均使用裁剪执行时输入画面的像素坐标。
 		 */
 		public Crop(float width, float height, float x, float y) {
 			this.width = width;

@@ -5,6 +5,7 @@ package Jni;
 import VideoHandle.OnEditorListener;
 import androidx.annotation.Keep;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 
 
@@ -95,6 +96,23 @@ public class FFmpegCmd {
      */
     @Keep
     private static native void exitNative();
+
+    /**
+     * 使用执行端的 FFmpeg 解复用器探测视频在输入公共时间轴上的结束时刻，单位微秒。
+     * 包含视频轨道相对输入起点的前导间隔；未知时长返回 0，无法探测则抛出异常。
+     * 合并准备在队列工作线程调用，避免使用不同提取器的时间原点计算补齐长度。
+     */
+    @WorkerThread
+    public static long getVideoTimelineDuration(String source) {
+        if (source == null) throw new IllegalArgumentException("Source is required");
+        NativeLibraries.ensureLoaded();
+        long duration = probeVideoTimelineDurationNative(source);
+        if (duration < 0) throw new IllegalArgumentException("Unable to probe video timeline");
+        return duration;
+    }
+
+    @Keep
+    private static native long probeVideoTimelineDurationNative(String source);
 
     /**
      * JNI 完成回调，将原生返回码交给当前任务；0 为成功，其余为失败。

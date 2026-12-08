@@ -2,6 +2,8 @@
 #include "ffmpeg_thread.h"
 #include <stdlib.h>
 #include <string.h>
+#include "libavformat/avformat.h"
+#include "libavutil/mathematics.h"
 
 /* Each running command owns its JNI reference; no shared callback state. */
 typedef struct {
@@ -107,4 +109,37 @@ JNIEXPORT void JNICALL Java_Jni_FFmpegCmd_exitNative(JNIEnv *env, jclass clazz) 
     (void) env;
     (void) clazz;
     ffmpeg_thread_cancel();
+}
+
+/* Use the same demuxer and timestamp origin as execution. Android extractor
+ * durations need not include the leading gap of a late video track. */
+JNIEXPORT jlong JNICALL Java_Jni_FFmpegCmd_probeVideoTimelineDurationNative(
+        JNIEnv *env, jclass clazz, jstring source) {
+    (void) clazz;
+    if (!source) return -1;
+    const char *path = (*env)->GetStringUTFChars(env, source, NULL);
+    if (!path) return -1;
+    AVFormatContext *input = NULL;
+    jlong result = -1;
+    if (avformat_open_input(&input, path, NULL, NULL) < 0
+            || avformat_find_stream_info(input, NULL) < 0) goto cleanup;
+    for (unsigned int i = 0; i < input->nb_streams; ++i) {
+        AVStream *stream = input->streams[i];
+        if (stream->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
+        result = 0; /* A known track with no usable duration remains unknown. */
+        if (stream->duration <= 0 || stream->duration == AV_NOPTS_VALUE) break;
+        int64_t duration = av_rescale_q(stream->duration, stream->time_base, AV_TIME_BASE_Q);
+        if (duration <= 0) break;
+        int64_t origin = input->start_time == AV_NOPTS_VALUE ? 0 : input->start_time;
+        int64_t start = stream->start_time == AV_NOPTS_VALUE ? origin
+                : av_rescale_q(stream->start_time, stream->time_base, AV_TIME_BASE_Q);
+        uint64_t lead = start > origin ? (uint64_t) start - (uint64_t) origin : 0;
+        if (lead <= INT64_MAX && (uint64_t) duration <= (uint64_t) INT64_MAX - lead)
+            result = (jlong) ((uint64_t) duration + lead);
+        break;
+    }
+cleanup:
+    avformat_close_input(&input);
+    (*env)->ReleaseStringUTFChars(env, source, path);
+    return result;
 }

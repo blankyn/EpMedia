@@ -18,6 +18,9 @@ JNIEXPORT jint JNICALL Java_Jni_FFmpegCmd_execNative
 JNIEXPORT void JNICALL Java_Jni_FFmpegCmd_exitNative
   (JNIEnv *, jclass);
 
+JNIEXPORT jlong JNICALL Java_Jni_FFmpegCmd_probeVideoTimelineDurationNative
+  (JNIEnv *, jclass, jstring);
+
 #ifdef __cplusplus
 }
 #endif
